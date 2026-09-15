@@ -191,7 +191,7 @@ V `fly.toml`:
 ```toml
 [env]
   CORS_ORIGINS = "https://muj-web.netlify.app,https://mujweb.cz"
-  CORS_ORIGIN_REGEX = "^https://.*\\.netlify\\.app$"   # deploy previews
+  CORS_ORIGIN_REGEX = '^https://.*\.netlify\.app$'   # deploy previews (jednoduché uvozovky!)
 ```
 
 Změna env proměnné vyžaduje `fly deploy` (ne restart).

@@ -13,7 +13,8 @@ primary_region = "waw"   # Warsaw — nearest region to CZ
   # Comma-separated list of origins the browser may call this API from.
   CORS_ORIGINS = "http://localhost:4321"
   # Also allow Netlify deploy previews (branch/PR subdomains).
-  CORS_ORIGIN_REGEX = "^https://.*\.netlify\.app$"
+  # Single quotes: a TOML literal string, so the backslashes stay as written.
+  CORS_ORIGIN_REGEX = '^https://.*\.netlify\.app$'
   MAX_UPLOAD_BYTES = "26214400"
   MAX_PAGES = "80"
 
