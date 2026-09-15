@@ -1,0 +1,46 @@
+# fly.toml — personal-tools-api
+# Change `app` to the name you pick in `fly launch`, and set CORS_ORIGINS to
+# your Netlify site's origin before deploying.
+
+app = "personal-tools-api"
+primary_region = "waw"   # Warsaw — nearest region to CZ
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8080"
+  # Comma-separated list of origins the browser may call this API from.
+  CORS_ORIGINS = "http://localhost:4321"
+  # Also allow Netlify deploy previews (branch/PR subdomains).
+  CORS_ORIGIN_REGEX = "^https://.*\.netlify\.app$"
+  MAX_UPLOAD_BYTES = "26214400"
+  MAX_PAGES = "80"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Scale to zero between uses: this is a personal tool, not a busy service.
+  # The first request after an idle period pays a ~1-2 s cold start.
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 4
+    hard_limit = 8
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/health"
+
+[[vm]]
+  # PyMuPDF rendering during verify is the memory peak; 1 GB is comfortable.
+  size = "shared-cpu-1x"
+  memory = "1gb"
+  cpus = 1

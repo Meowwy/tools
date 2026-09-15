@@ -1,0 +1,13 @@
+.git
+.github
+.venv
+venv
+__pycache__
+*.pyc
+tests
+*.pdf
+.pytest_cache
+README.md
+CLAUDE.md
+fly.toml
+requirements-dev.txt

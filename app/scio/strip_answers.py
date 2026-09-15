@@ -1,0 +1,589 @@
+# -*- coding: utf-8 -*-
+"""Strip the marked answers from a Scio OSP test PDF.
+
+Two marking styles are used in this document:
+
+  1. BOLD  - the option's answer text is set in Times-Bold while the other
+     options are regular. (The "(A)".."(D)" labels are bold on every option, so
+     the label itself is never evidence; only the text after it counts.)
+     Some exercises ask two questions about one stem and carry two sets of
+     options, "(A)".."(D)" and "(E)".."(H)", each with its own answer.
+  2. FRAME - a thin black rectangle drawn around one whole option. Used where
+     the option is a formula or a chart, which cannot be bolded. It is painted
+     as 8 filled `re`/`f` rects (corners + edges), Word table-border style.
+
+Bold removal re-points the run at the regular face and repairs spacing; see the
+model notes in unbold.py. Frame removal simply drops the `re`/`f` op pairs.
+
+Usage:  python strip_answers.py            # dry run, reports what it would do
+        python strip_answers.py --apply
+"""
+import pikepdf, fitz, io, sys, re, argparse
+
+# Only rebind stdout when run as a script. Imported as a library (the API does
+# that) it must leave the host process's streams alone.
+if __name__ == "__main__":
+    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+
+
+# ------------------------------------------------------------- font decoding
+def parse_tounicode(data):
+    txt = data.decode("latin-1", "replace")
+    m = {}
+    for blk in re.findall(r"beginbfchar(.*?)endbfchar", txt, re.S):
+        for src, dst in re.findall(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", blk):
+            m[int(src,16)] = bytes.fromhex(dst).decode("utf-16-be","replace")
+    for blk in re.findall(r"beginbfrange(.*?)endbfrange", txt, re.S):
+        for lo, hi, dst in re.findall(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", blk):
+            lo,hi,base = int(lo,16), int(hi,16), int(dst,16)
+            for i in range(lo, hi+1):
+                m[i] = chr(base + (i-lo))
+    return m
+
+def font_info(page):
+    info = {}
+    for name, f in page.Resources.Font.items():
+        sub = str(f.get("/Subtype")); base = str(f.get("/BaseFont"))
+        tu = parse_tounicode(f.ToUnicode.read_bytes()) if "/ToUnicode" in f else {}
+        info[str(name)] = dict(base=base, sub=sub, tu=tu, two=(sub=="/Type0"), obj=f)
+    return info
+
+def decode(s, fi):
+    b = bytes(s); out=[]
+    if fi["two"]:
+        for i in range(0, len(b)-1, 2):
+            out.append(fi["tu"].get((b[i]<<8)|b[i+1], "\ufffd"))
+    else:
+        for ch in b:
+            out.append(fi["tu"].get(ch, bytes([ch]).decode("cp1252","replace")))
+    return "".join(out)
+
+SRC = "OSP_NSZ_2025_2026_T5_A.pdf"   # override with --src
+OUT = "OSP_NSZ_2025_2026_T5_A_bezOdpovedi.pdf"
+
+LABEL = re.compile(r"\([A-H]\)")
+EXNUM = re.compile(r"^\s*\d{1,2}\.\s*$")
+# Word-formation exercises have no options at all: the answer is a bold word
+# standing where the gap belongs, cued by a capitalised prompt in brackets
+# ("... she felt immense **relief** ... (RELIEVE)"). Unbolding would leave the
+# answer readable, so the word is replaced by a blank instead.
+GAP = "______"
+CUE = re.compile(r"\([A-Z]{3,}\)")
+BREAK_OPS = {"Tm", "BT", "ET", "T*"}
+
+
+# --------------------------------------------------------------------- fonts
+# Bold face -> the face it should fall back to. Italic has its own pair: a word
+# the question sets in italic stays italic when it is part of the answer and
+# gets bolded on top, so it must land on Times-Italic, not Times-Regular.
+UNBOLD = {"TimesNewRomanPS-BoldMT": "TimesNewRomanPSMT",
+          "TimesNewRomanPS-BoldItalicMT": "TimesNewRomanPS-ItalicMT"}
+
+
+def bold_map(fi):
+    """Bold Times resource -> its unbolded counterpart, matched on subtype so
+    that WinAnsi maps to WinAnsi and Identity-H to Identity-H."""
+    by = {}
+    for n, v in fi.items():
+        by.setdefault((v["base"].split("+")[-1].lstrip("/"), v["sub"]), n)
+    out = {}
+    for (base, sub), n in by.items():
+        reg = by.get((UNBOLD.get(base), sub))
+        if reg:
+            out[n] = reg
+    return out
+
+
+def widths_of(f):
+    w = {}
+    if str(f.get("/Subtype")) == "/Type0":
+        df = f.DescendantFonts[0]
+        w["__default__"] = float(df.get("/DW", 1000))
+        arr = df.get("/W")
+        if arr is not None:
+            i, arr = 0, list(arr)
+            while i < len(arr):
+                a = int(arr[i])
+                if isinstance(arr[i + 1], pikepdf.Array):
+                    for j, x in enumerate(arr[i + 1]):
+                        w[a + j] = float(x)
+                    i += 2
+                else:
+                    b, val = int(arr[i + 1]), float(arr[i + 2])
+                    for c in range(a, b + 1):
+                        w[c] = val
+                    i += 3
+    else:
+        fc = int(f.get("/FirstChar", 0))
+        for j, x in enumerate(f.get("/Widths", [])):
+            w[fc + j] = float(x)
+        w["__default__"] = 0.0
+    return w
+
+
+def gap_bytes(fi, name):
+    """GAP encoded for font `name`, or None if that font has no underscore.
+    Simple fonts carry no ToUnicode entry for it here, but the encoding is
+    WinAnsi, so the code is the ASCII one."""
+    v = fi[name]
+    rev = {ch: c for c, ch in v["tu"].items()}
+    code = rev.get("_", None if v["two"] else 0x5F)
+    if code is None:
+        return None
+    return (b"".join(code.to_bytes(2, "big") for _ in GAP) if v["two"]
+            else bytes([code]) * len(GAP))
+
+
+def advance(operands, op, fname, W, fi, tc, tw):
+    """Advance width of a show-text run, in unscaled text-space units."""
+    two = fi[fname]["two"]
+    wt = W[fname]
+    total = 0.0
+    for it in (list(operands[0]) if op == "TJ" else [operands[-1]]):
+        if isinstance(it, pikepdf.String):
+            b = bytes(it)
+            cs = ([(b[i] << 8) | b[i + 1] for i in range(0, len(b) - 1, 2)]
+                  if two else list(b))
+            for c in cs:
+                total += wt.get(c, wt["__default__"]) / 1000.0 + tc
+                if not two and c == 32:
+                    total += tw
+        else:
+            total -= float(it) / 1000.0
+    return total
+
+
+def num(x):
+    # 6 decimals, not the producer's 4: the line-return giveback must land the
+    # next line back on its original origin, and rounding each rewritten offset
+    # to 4 places leaves a visible-to-a-pixel-diff ~0.01pt drift.
+    return pikepdf.Object.parse(f"{x:.6f}".encode())
+
+
+# ---------------------------------------------------------------- text model
+def collect_runs(ops, fi):
+    """Show-text runs as (op_index, font, text, tc, tw)."""
+    runs, cur, tc, tw = [], None, 0.0, 0.0
+    for i, o in enumerate(ops):
+        nm = str(o.operator)
+        if nm == "Tf":
+            cur = str(o.operands[0])
+        elif nm == "Tc":
+            tc = float(o.operands[0])
+        elif nm == "Tw":
+            tw = float(o.operands[0])
+        elif nm in ("Tj", "TJ") and cur in fi:
+            if nm == "TJ":
+                t = "".join(decode(x, fi[cur]) for x in o.operands[0]
+                            if isinstance(x, pikepdf.String))
+            else:
+                t = decode(o.operands[-1], fi[cur])
+            runs.append((i, cur, t, tc, tw))
+    return runs
+
+
+def between(ops, a, b):
+    """What separates two runs: 'hard' (new text object / Tm), 'line' (TD with
+    a vertical move), or None."""
+    hard = line = False
+    for x in range(a + 1, b):
+        nm = str(ops[x].operator)
+        if nm in BREAK_OPS:
+            hard = True
+        elif nm in ("TD", "Td") and abs(float(ops[x].operands[1])) > 1e-9:
+            line = True
+    return "hard" if hard else ("line" if line else None)
+
+
+def positions(ops):
+    """Device-space origin of every show-text run, by tracking the text matrix."""
+    pos = {}
+    tm = tlm = [1.0, 0, 0, 1.0, 0, 0]
+    for i, o in enumerate(ops):
+        nm = str(o.operator)
+        if nm == "BT":
+            tm = tlm = [1.0, 0, 0, 1.0, 0, 0]
+        elif nm == "Tm":
+            tm = tlm = [float(x) for x in o.operands]
+        elif nm in ("Td", "TD"):
+            tx, ty = float(o.operands[0]), float(o.operands[1])
+            a, b, c, d, e, f = tlm
+            tlm = [a, b, c, d, tx * a + ty * c + e, tx * b + ty * d + f]
+            tm = list(tlm)
+        elif nm in ("Tj", "TJ", "'", '"'):
+            pos[i] = (tm[4], tm[5])
+    return pos
+
+
+def label_at(runs, pos, k):
+    """The option label that begins at run k, and the index of its last run.
+    The producer sometimes breaks a label across runs - "(C" then ")" - so a
+    label may have to be assembled from a few runs sharing one baseline."""
+    t, y = "", pos[runs[k][0]][1]
+    for j in range(k, min(k + 3, len(runs))):
+        if abs(pos[runs[j][0]][1] - y) > 0.5:
+            break
+        t += runs[j][2].strip()
+        if LABEL.fullmatch(t):
+            return t, j
+        if len(t) > 3:
+            break
+    return None, k
+
+
+def options(ops, runs, pos):
+    """Each option as (label, [segments]); a segment is a run list sharing one
+    TD chain. The body is bounded geometrically: it never rises above the
+    label's baseline (that means a new column) and never dedents back to the
+    label margin (that means a new paragraph or exercise). Wrapped answer lines
+    stay at the text column, so they are captured; the passage text that follows
+    the last option returns to the margin, so it is not."""
+    out = []
+    for k in range(len(runs)):
+        lbl, kend = label_at(runs, pos, k)
+        if lbl is None:
+            continue
+        i = runs[k][0]
+        lx, ly = pos[i]
+        body = []
+        for j in range(kend + 1, len(runs)):
+            ri, rt = runs[j][0], runs[j][2].strip()
+            # A label repeating this option's OWN letter is the option's text,
+            # not the next option: the "where would this sentence fit?" type
+            # reads "(A) (A)" / "(B) (B)". A different letter on the same line
+            # is the next option of a horizontal layout, so it ends the body.
+            nxt = label_at(runs, pos, j)[0]
+            if (nxt is not None and nxt != lbl) or EXNUM.match(rt):
+                break
+            rx, ry = pos[ri]
+            if ry > ly + 0.5 or ly - ry > 100:
+                break
+            # Answer text is indented past the label; anything starting back at
+            # the label margin is a new paragraph. Compare against the label,
+            # not against the first run - formula options place their glyphs out
+            # of order, so the first run is not the leftmost.
+            if rt and rx <= lx + 1.0:
+                break
+            if rt:
+                body.append(runs[j])
+        if body:
+            out.append((lbl, body))
+    return out
+
+
+# -------------------------------------------------------------------- frames
+def frames(ops):
+    """Consecutive re/f groups in one fill colour that form a hollow frame."""
+    res, cur, col = [], [], None
+
+    def flush():
+        if len(cur) >= 4:
+            x0 = min(r[1] for r in cur); y0 = min(r[2] for r in cur)
+            x1 = max(r[1] + r[3] for r in cur); y1 = max(r[2] + r[4] for r in cur)
+            if (all(min(r[3], r[4]) < 1.5 for r in cur)
+                    and x1 - x0 > 20 and y1 - y0 > 5):
+                res.append(dict(col=col, box=(x0, y0, x1, y1),
+                                idx=[r[0] for r in cur]))
+        cur.clear()
+
+    for i, o in enumerate(ops):
+        nm = str(o.operator)
+        if nm == "g":
+            v = float(o.operands[0])
+            if v != col:
+                flush()
+                col = v
+        elif nm in ("rg", "k", "sc", "scn", "cs"):
+            flush(); col = None
+        elif nm == "re":
+            x, y, w, h = (float(v) for v in o.operands)
+            cur.append((i, x, y, w, h))
+        elif nm == "f":
+            pass
+        elif nm in ("q", "Q", "cm", "BT", "ET", "S", "W", "n", "m", "l", "c", "v", "y", "h"):
+            flush()
+    flush()
+    return res
+
+
+def answer_frames(ops, fpage, height):
+    """Black frames that enclose exactly one option label -> answer markers.
+    Excludes the page-header frame and the data-table borders, which enclose no
+    option label."""
+    hits = []
+    for fr in frames(ops):
+        if fr["col"] != 0:
+            continue
+        x0, y0, x1, y1 = fr["box"]
+        clip = fitz.Rect(x0, height - y1, x1, height - y0)
+        txt = fpage.get_text("text", clip=clip)
+        labels = LABEL.findall(txt)
+        if len(labels) == 1:
+            hits.append((labels[0], fr))
+    return hits
+
+
+# --------------------------------------------------------------------- page
+def process_page(page, fpage, log):
+    if "/Font" not in page.Resources:
+        return None, 0, 0
+    fi = font_info(page)
+    b2r = bold_map(fi)
+    W = {n: widths_of(v["obj"]) for n, v in fi.items()}
+    ops = list(pikepdf.parse_content_stream(page))
+    runs = collect_runs(ops, fi)
+    pos = positions(ops)
+
+    # exercise number in effect at each op index, for reporting
+    exnum, marks = {}, []
+    cur_ex = None
+    for i, f, t, _, _ in runs:
+        if EXNUM.match(t.strip()) and f in b2r:
+            cur_ex = t.strip().rstrip(".")
+        exnum[i] = cur_ex
+
+    wrap, retd, retm, drop, subst = {}, {}, {}, set(), {}
+
+    # Group the options by exercise. The answer is the one option whose body
+    # carries bold text while its siblings do not - a comparative test, because
+    # a formula option may have only a stray bold comma amid italic/Symbol math
+    # (ex. 59), so "every run is bold" would miss it.
+    # An exercise may carry two option sets - "(A)".."(D)" for one question and
+    # "(E)".."(H)" for a second - so the comparative test runs per set, not per
+    # exercise, or the two bold answers would look like a contradiction.
+    opts_list = options(ops, runs, pos)
+    groups = {}
+    for lbl, body in opts_list:
+        groups.setdefault((exnum.get(body[0][0]), lbl[1] >= "E"), []).append((lbl, body))
+
+    for (ex, _set), items in groups.items():
+        hot = [it for it in items if any(r[1] in b2r for r in it[1])]
+        if len(hot) != 1:
+            if len(hot) > 1:
+                log.append(f"    ?? ex {ex}: {len(hot)} options carry bold "
+                           f"({[h[0] for h in hot]}) - skipped")
+            continue
+        lbl, body = hot[0]
+        text = "".join(r[2] for r in body).strip()
+        marks.append(("bold", ex, lbl, text))
+        log.append(f"    bold  ex {str(ex):>3}  {lbl} {text[:60]!r}")
+
+        # Walk the option's runs in order carrying two accumulators:
+        #   pending - width changes not yet absorbed by a positioning operator.
+        #             Some runs have no Td of their own and simply continue from
+        #             the pen, so the next Td owes several runs' changes at once.
+        #   off     - how far the LINE matrix has drifted from the original.
+        # Positioning operators are then repaired by kind:
+        #   Td tx 0    relative: absorb `pending`
+        #   Tm .. x y  absolute: if it re-anchors the SAME baseline mid-line
+        #              (this producer does that) slide it, or it snaps back to
+        #              the bold position and opens a gap
+        #   Td tx ty   line return: hand `off` back so the next line stays put
+        # After the option's last run nothing is absorbed - only `off` is
+        # returned - so text that is not part of the answer never moves.
+        off = pending = 0.0
+        for n, (i, f, t, tc, tw) in enumerate(body):
+            last = n == len(body) - 1
+            if f in b2r:
+                o = ops[i]
+                nm = str(o.operator)
+                new_f = b2r[f]
+                pending += (advance(o.operands, nm, new_f, W, fi, tc, tw)
+                            - advance(o.operands, nm, f, W, fi, tc, tw))
+                size = 1
+                for x in range(i, -1, -1):
+                    if str(ops[x].operator) == "Tf":
+                        size = ops[x].operands[1]
+                        break
+                wrap[i] = (new_f, size, f)
+            take = 0.0 if last else pending
+            end = body[n + 1][0] if not last else len(ops)
+            for x in range(i + 1, end):
+                nm = str(ops[x].operator)
+                if nm in ("TD", "Td"):
+                    tx, ty = float(ops[x].operands[0]), float(ops[x].operands[1])
+                    if abs(ty) < 1e-9:
+                        retd[x] = retd.get(x, tx) + take - (off if last else 0.0)
+                        off += take
+                    else:
+                        retd[x] = retd.get(x, tx) - off
+                        off = 0.0
+                    pending = 0.0
+                    break
+                if nm == "Tm":
+                    a, e, fy = (float(ops[x].operands[0]), float(ops[x].operands[4]),
+                                float(ops[x].operands[5]))
+                    if abs(fy - pos[i][1]) < 0.5 and not last:
+                        retm[x] = retm.get(x, e) + (off + take) * a
+                        off += take
+                    else:
+                        off = 0.0
+                    pending = 0.0
+                    break
+                if nm in ("BT", "ET"):
+                    off = pending = 0.0
+                    break
+
+    # Word-formation gap-fill: no options anywhere in the exercise, and a
+    # capitalised prompt like "(RELIEVE)" in its text. The bold word is swapped
+    # for GAP, padded with TJ kerns so the replacement occupies exactly the
+    # width the word did - the paragraph is justified, so keeping the advance
+    # identical leaves the rest of the line, and every line after it, untouched.
+    with_opts = {exnum.get(body[0][0]) for _, body in opts_list}
+    byex = {}
+    for r in runs:
+        byex.setdefault(exnum[r[0]], []).append(r)
+    for ex, rs in byex.items():
+        if ex is None or ex in with_opts:
+            continue
+        if not CUE.search("".join(r[2] for r in rs)):
+            continue
+        for i, f, t, tc, tw in rs:
+            if f not in b2r or not t.strip() or EXNUM.match(t.strip()):
+                continue
+            reg = b2r[f]
+            gb = gap_bytes(fi, reg)
+            if gb is None:
+                log.append(f"    ?? ex {ex}: no underscore glyph in {reg} - skipped")
+                continue
+            o = ops[i]
+            code = (int.from_bytes(gb[:2], "big") if fi[reg]["two"] else gb[0])
+            old_w = advance(o.operands, str(o.operator), f, W, fi, tc, tw)
+            new_w = len(GAP) * (W[reg].get(code, W[reg]["__default__"]) / 1000.0 + tc)
+            # Never tighten: if the blank is the wider of the two, pad nothing
+            # and let the line grow rather than let glyphs collide.
+            pad = max(0.0, (old_w - new_w) / 2.0)
+            size = 1
+            for x in range(i, -1, -1):
+                if str(ops[x].operator) == "Tf":
+                    size = ops[x].operands[1]
+                    break
+            subst[i] = (reg, size, f, gb, pad)
+            # With pad > 0 the blank is exactly as wide as the word was and
+            # nothing else on the page moves. A word shorter than the blank
+            # cannot be padded, so push the rest of that line along and hand
+            # the shift back at the line return, as the bold pass does.
+            grow, absorbed = new_w + 2 * pad - old_w, 0.0
+            for x in range(i + 1, len(ops)) if abs(grow) > 1e-9 else ():
+                nm = str(ops[x].operator)
+                if nm in ("TD", "Td"):
+                    tx, ty = float(ops[x].operands[0]), float(ops[x].operands[1])
+                    if abs(ty) < 1e-9:
+                        if not absorbed:
+                            retd[x] = retd.get(x, tx) + grow
+                            absorbed = grow
+                    else:
+                        if absorbed:
+                            retd[x] = retd.get(x, tx) - absorbed
+                        break
+                elif nm in ("Tm", "BT", "ET"):
+                    break
+            marks.append(("gap", ex, t.strip(), ""))
+            log.append(f"    gap   ex {str(ex):>3}  {t.strip()!r} -> {GAP!r}"
+                       f"  (pad {pad:.4f} each side, grow {grow:+.4f})")
+
+    for lbl, fr in answer_frames(ops, fpage, float(page.MediaBox[3])):
+        x0, y0, x1, y1 = fr["box"]
+        ex = exnum.get(max((i for i in exnum if i < min(fr["idx"])), default=None))
+        marks.append(("frame", ex, lbl, ""))
+        log.append(f"    frame ex {str(ex):>3}  {lbl} box=({x0:.1f},{y0:.1f},{x1:.1f},{y1:.1f})")
+        for i in fr["idx"]:
+            drop.add(i)
+            for x in range(i + 1, len(ops)):   # the `f` that paints it
+                if str(ops[x].operator) == "f":
+                    drop.add(x)
+                    break
+                if str(ops[x].operator) != "re":
+                    break
+
+    if not (wrap or retd or retm or drop or subst):
+        return None, 0, 0
+
+    out = []
+    for i, o in enumerate(ops):
+        if i in drop:
+            continue
+        if i in retd:
+            out.append(pikepdf.ContentStreamInstruction(
+                [num(retd[i]), o.operands[1]], pikepdf.Operator(str(o.operator))))
+        elif i in retm:
+            ops_ = list(o.operands)
+            ops_[4] = num(retm[i])
+            out.append(pikepdf.ContentStreamInstruction(ops_, pikepdf.Operator("Tm")))
+        elif i in subst:
+            reg, size, old_f, gb, pad = subst[i]
+            out.append(pikepdf.ContentStreamInstruction(
+                [pikepdf.Name(reg), size], pikepdf.Operator("Tf")))
+            out.append(pikepdf.ContentStreamInstruction(
+                [pikepdf.Array([num(-pad * 1000), pikepdf.String(gb),
+                                num(-pad * 1000)])], pikepdf.Operator("TJ")))
+            out.append(pikepdf.ContentStreamInstruction(
+                [pikepdf.Name(old_f), size], pikepdf.Operator("Tf")))
+        elif i in wrap:
+            new_f, size, old_f = wrap[i]
+            out.append(pikepdf.ContentStreamInstruction(
+                [pikepdf.Name(new_f), size], pikepdf.Operator("Tf")))
+            out.append(o)
+            out.append(pikepdf.ContentStreamInstruction(
+                [pikepdf.Name(old_f), size], pikepdf.Operator("Tf")))
+        else:
+            out.append(o)
+    n = lambda k: sum(1 for m in marks if m[0] == k)
+    return out, n("bold"), n("frame"), marks, n("gap")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--apply", action="store_true",
+                    help="write the output file (default: report only)")
+    ap.add_argument("--src", default=SRC)
+    ap.add_argument("--out", default=OUT)
+    ap.add_argument("--total", type=int,
+                    help="number of questions in the test; given, every exercise "
+                         "from 1 to TOTAL must have been found. Omit to skip "
+                         "that check.")
+    args = ap.parse_args()
+
+    pdf = pikepdf.open(args.src)
+    doc = fitz.open(args.src)
+    tot_b = tot_f = tot_g = 0
+    allmarks = []
+    for p in range(len(pdf.pages)):
+        log = []
+        res = process_page(pdf.pages[p], doc[p], log)
+        if res[0] is None:
+            continue
+        ops, nb, nf, marks, ng = res
+        tot_b += nb; tot_f += nf; tot_g += ng
+        allmarks += [(p + 1,) + m for m in marks]
+        print(f"page {p+1:2d}: bold={nb} frame={nf} gap={ng}")
+        for line in log:
+            print(line)
+        if args.apply:
+            pdf.pages[p].Contents = pdf.make_stream(pikepdf.unparse_content_stream(ops))
+
+    print(f"\nTOTAL: bold={tot_b} frame={tot_f} gap={tot_g} sum={tot_b+tot_f+tot_g}")
+    seen = {}
+    for pg, kind, ex, lbl, _ in allmarks:
+        seen.setdefault(ex, []).append(f"p{pg}:{lbl}:{kind}")
+    line = f"exercises covered: {len(seen)}"
+    if args.total:
+        missing = [n for n in range(1, args.total + 1) if str(n) not in seen]
+        line += f" of {args.total}   missing: {missing}"
+    else:
+        line += "   (pass --total to check none were missed)"
+    print(line)
+    for k, v in seen.items():
+        if len(v) > 1:
+            labels = {x.split(":")[1] for x in v}
+            sets = {x.split(":")[1][1] >= "E" for x in v}
+            if len(labels) == 1:
+                kind = "double-marked, consistent"      # bold AND framed
+            elif len(sets) == len(v):
+                kind = "two option sets"                # (A)-(D) plus (E)-(H)
+            else:
+                kind = "CONFLICT"
+            print(f"  ex {k}: {v}  -> {kind}")
+    if args.apply:
+        pdf.save(args.out)
+        print(f"\nwrote {args.out}")
