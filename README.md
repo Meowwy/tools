@@ -14,12 +14,12 @@ Stručný přehled; detaily v sekcích níž.
 
 | # | Krok | Kde | Stav |
 | - | ---- | --- | ---- |
-| 1 | Naklonovat / commitnout tento repozitář | lokálně | ⬜ `git init` už proběhl, chybí remote |
-| 2 | `fly launch --no-deploy` a zvolit jméno aplikace | terminál | ⬜ |
-| 3 | `CORS_ORIGINS` — pro `pavel-koleckar.cz` už nastaveno | `fly.toml` | ✅ |
-| 4 | `fly deploy` | terminál | ⬜ |
-| 5 | Ověřit `https://<app>.fly.dev/health` a `/docs` | prohlížeč | ⬜ |
-| 6 | Na Astro webu nastavit `PUBLIC_API_URL` a udělat stránku s formulářem | Netlify | ⬜ |
+| 1 | Naklonovat / commitnout tento repozitář | lokálně | ⬜ commitnuto, pořád chybí remote |
+| 2 | `fly launch --no-deploy` a zvolit jméno aplikace | terminál | ✅ `personal-tools-api`, region `ams` |
+| 3 | `CORS_ORIGINS` — pro `pavel-koleckar.cz` už nastaveno | `fly.toml` | ✅ `fly launch` to přepsal, vráceno zpět |
+| 4 | `fly deploy` | terminál | ✅ |
+| 5 | Ověřit `https://<app>.fly.dev/health` a `/docs` | prohlížeč | ✅ |
+| 6 | Na Astro webu udělat stránku s formulářem | Netlify | ✅ `/scio`, adresa API je v `src/config.ts` |
 
 Hotové je všechno ostatní: skripty jsou zabalené, API běží, testy procházejí,
 Docker image a `fly.toml` jsou připravené.
@@ -240,17 +240,22 @@ Fly free tieru. Když chcete mít API vždy nahřáté, dejte
 
 ## Napojení na Astro web (Netlify)
 
-### 1. Adresa API jako proměnná prostředí
+### 1. Adresa API
 
-`.env` v Astro projektu (a stejnou hodnotu v Netlify → Site settings →
-Environment variables):
+Adresa API není tajná a web je statický, takže je natvrdo v `src/config.ts`
+portfolia — na Netlify se tím pádem nemusí nic nastavovat:
+
+```ts
+export const API_URL =
+  import.meta.env.PUBLIC_API_URL ?? 'https://personal-tools-api.fly.dev';
+```
+
+Když si pustíte API lokálně, přebijte to v `.env` Astro projektu. Prefix
+`PUBLIC_` je nutný, aby se proměnná dostala do kódu běžícího v prohlížeči:
 
 ```
-PUBLIC_API_URL=https://<jmeno-aplikace>.fly.dev
+PUBLIC_API_URL=http://127.0.0.1:8000
 ```
-
-Prefix `PUBLIC_` je nutný, aby se proměnná dostala do kódu běžícího
-v prohlížeči.
 
 ### 2. Komponenta, která nahraje PDF a nabídne stažení
 
