@@ -11,10 +11,13 @@ primary_region = "waw"   # Warsaw — nearest region to CZ
 [env]
   PORT = "8080"
   # Comma-separated list of origins the browser may call this API from.
-  CORS_ORIGINS = "http://localhost:4321"
-  # Also allow Netlify deploy previews (branch/PR subdomains).
-  # Single quotes: a TOML literal string, so the backslashes stay as written.
-  CORS_ORIGIN_REGEX = '^https://.*\.netlify\.app$'
+  # An origin is scheme + host (+ port) — no path, no trailing slash.
+  CORS_ORIGINS = "https://pavel-koleckar.cz,https://www.pavel-koleckar.cz,http://localhost:4321"
+  # Netlify deploy previews and branch deploys of the portfolio only, e.g.
+  # deploy-preview-12--pavel-koleckar-portfolio.netlify.app. Scoped to this one
+  # site rather than all of *.netlify.app, which would let any Netlify site use
+  # the API. Single quotes: a TOML literal string, so backslashes stay as written.
+  CORS_ORIGIN_REGEX = '^https://([\w-]+--)?pavel-koleckar-portfolio\.netlify\.app$'
   MAX_UPLOAD_BYTES = "26214400"
   MAX_PAGES = "80"
 

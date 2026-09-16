@@ -16,7 +16,7 @@ Stručný přehled; detaily v sekcích níž.
 | - | ---- | --- | ---- |
 | 1 | Naklonovat / commitnout tento repozitář | lokálně | ⬜ `git init` už proběhl, chybí remote |
 | 2 | `fly launch --no-deploy` a zvolit jméno aplikace | terminál | ⬜ |
-| 3 | Do `fly.toml` doplnit `CORS_ORIGINS` = adresa Netlify webu | `fly.toml` | ⬜ |
+| 3 | `CORS_ORIGINS` — pro `pavel-koleckar.cz` už nastaveno | `fly.toml` | ✅ |
 | 4 | `fly deploy` | terminál | ⬜ |
 | 5 | Ověřit `https://<app>.fly.dev/health` a `/docs` | prohlížeč | ⬜ |
 | 6 | Na Astro webu nastavit `PUBLIC_API_URL` a udělat stránku s formulářem | Netlify | ⬜ |
@@ -186,13 +186,35 @@ nastavení (env, health check, autostop) nechte být.
 
 Tohle je jediná věc, která rozbije volání z webu, i když API jinak funguje.
 Prohlížeč požadavek z Netlify webu zablokuje, dokud tam vaše doména není.
-V `fly.toml`:
+Pro portfolio na `pavel-koleckar.cz` je ve `fly.toml` nastaveno:
 
 ```toml
 [env]
-  CORS_ORIGINS = "https://muj-web.netlify.app,https://mujweb.cz"
-  CORS_ORIGIN_REGEX = '^https://.*\.netlify\.app$'   # deploy previews (jednoduché uvozovky!)
+  CORS_ORIGINS = "https://pavel-koleckar.cz,https://www.pavel-koleckar.cz,http://localhost:4321"
+  CORS_ORIGIN_REGEX = '^https://([\w-]+--)?pavel-koleckar-portfolio\.netlify\.app$'
 ```
+
+Pravidla, na kterých se to nejčastěji zasekne:
+
+- **Origin je jen schéma + doména (+ port).** Žádné lomítko na konci, žádná
+  cesta. `https://pavel-koleckar.cz/` nebo `https://pavel-koleckar.cz/nastroje`
+  jsou špatně.
+- **`http://` a `https://` jsou různé originy.** V produkci stačí `https://`,
+  Netlify stejně přesměrovává.
+- **`www.` je taky jiný origin**, proto je v seznamu zvlášť. Netlify jednu
+  variantu přesměrovává na druhou podle toho, kterou máte jako primární doménu,
+  takže rozhoduje ta, ze které se stránka nakonec načte — mít tam obě je
+  nejjednodušší.
+- **`pavel-koleckar-portfolio.netlify.app` v seznamu být nemusí** — pokryje ho
+  regex, stejně jako deploy previews
+  (`deploy-preview-12--pavel-koleckar-portfolio.netlify.app`) a branch deploys.
+  Regex je schválně omezený na tenhle jeden web; `^https://.*\.netlify\.app$`
+  by dovolil volat API komukoliv, kdo si na Netlify něco nasadí.
+- `http://localhost:4321` je výchozí port `astro dev`. Když si ho změníte,
+  upravte i tady.
+
+Ověřeno testy (`test_portfolio_origins_pass_preflight` a
+`test_other_origins_are_refused`), takže se to nerozbije potichu.
 
 Změna env proměnné vyžaduje `fly deploy` (ne restart).
 

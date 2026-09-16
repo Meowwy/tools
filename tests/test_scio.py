@@ -92,3 +92,56 @@ def test_json_format_carries_report_and_file():
     assert body["filename"].endswith("_bezOdpovedi.pdf")
     assert base64.b64decode(body["pdf_base64"]).startswith(b"%PDF")
     assert body["report"]["total_found"] > 0
+
+
+# --------------------------------------------------------------------- CORS
+# The origin list is the one piece of config that breaks the frontend while the
+# API itself looks healthy, so pin the real origins against a fresh app built
+# with production-shaped settings.
+
+@pytest.fixture(scope="module")
+def cors_client(monkeypatch_module=None):
+    import importlib
+    os.environ["CORS_ORIGINS"] = ("https://pavel-koleckar.cz,"
+                                  "https://www.pavel-koleckar.cz,"
+                                  "http://localhost:4321")
+    os.environ["CORS_ORIGIN_REGEX"] = \
+        r"^https://([\w-]+--)?pavel-koleckar-portfolio\.netlify\.app$"
+    import app.config
+    import app.main
+    importlib.reload(app.config)
+    main = importlib.reload(app.main)
+    yield TestClient(main.app)
+    for k in ("CORS_ORIGINS", "CORS_ORIGIN_REGEX"):
+        os.environ.pop(k, None)
+    importlib.reload(app.config)
+    importlib.reload(app.main)
+
+
+def allowed(client, origin: str) -> bool:
+    r = client.options("/api/scio/strip",
+                       headers={"Origin": origin,
+                                "Access-Control-Request-Method": "POST"})
+    return r.headers.get("access-control-allow-origin") == origin
+
+
+@pytest.mark.parametrize("origin", [
+    "https://pavel-koleckar.cz",
+    "https://www.pavel-koleckar.cz",
+    "https://pavel-koleckar-portfolio.netlify.app",
+    "https://deploy-preview-12--pavel-koleckar-portfolio.netlify.app",
+    "https://feat-scio-tool--pavel-koleckar-portfolio.netlify.app",
+    "http://localhost:4321",
+])
+def test_portfolio_origins_pass_preflight(cors_client, origin):
+    assert allowed(cors_client, origin)
+
+
+@pytest.mark.parametrize("origin", [
+    "http://pavel-koleckar.cz",              # http is a different origin
+    "https://pavel-koleckar.cz/",            # a trailing slash is not an origin
+    "https://evil.netlify.app",              # someone else's Netlify site
+    "https://pavel-koleckar.cz.evil.com",    # suffix, not the domain
+])
+def test_other_origins_are_refused(cors_client, origin):
+    assert not allowed(cors_client, origin)

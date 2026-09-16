@@ -89,7 +89,7 @@ async def strip(
     if result.pdf is None or not result.report.total_found:
         raise HTTPException(
             422, "V PDF nebyla nalezena žádná vyznačená odpověď — buď už odpovědi "
-                 "neobsahuje, nebo je vyznačuje způsobem, který skript nezná.")
+                 "neobsahuje, nebo je vyznačuje způsobem, který neznáme.")
 
     filename = _out_name(file.filename)
 
