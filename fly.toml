@@ -1,50 +1,50 @@
-# fly.toml — personal-tools-api
-# Change `app` to the name you pick in `fly launch`, and set CORS_ORIGINS to
-# your Netlify site's origin before deploying.
+# fly.toml app configuration file generated for personal-tools-api on 2026-09-16T20:08:32+02:00
+#
+# See https://fly.io/docs/reference/configuration/ for information about how to use this file.
+#
 
-app = "personal-tools-api"
-primary_region = "waw"   # Warsaw — nearest region to CZ
+app = 'personal-tools-api'
+primary_region = 'ams'
 
 [build]
-  dockerfile = "Dockerfile"
+  dockerfile = 'Dockerfile'
 
 [env]
-  PORT = "8080"
   # Comma-separated list of origins the browser may call this API from.
   # An origin is scheme + host (+ port) — no path, no trailing slash.
-  CORS_ORIGINS = "https://pavel-koleckar.cz,https://www.pavel-koleckar.cz,http://localhost:4321"
+  CORS_ORIGINS = 'https://pavel-koleckar.cz,https://www.pavel-koleckar.cz,http://localhost:4321'
   # Netlify deploy previews and branch deploys of the portfolio only, e.g.
   # deploy-preview-12--pavel-koleckar-portfolio.netlify.app. Scoped to this one
   # site rather than all of *.netlify.app, which would let any Netlify site use
   # the API. Single quotes: a TOML literal string, so backslashes stay as written.
   CORS_ORIGIN_REGEX = '^https://([\w-]+--)?pavel-koleckar-portfolio\.netlify\.app$'
-  MAX_UPLOAD_BYTES = "26214400"
-  MAX_PAGES = "80"
+  MAX_PAGES = '80'
+  MAX_UPLOAD_BYTES = '26214400'
+  PORT = '8080'
 
 [http_service]
   internal_port = 8080
   force_https = true
-  # Scale to zero between uses: this is a personal tool, not a busy service.
-  # The first request after an idle period pays a ~1-2 s cold start.
-  auto_stop_machines = "stop"
+  auto_stop_machines = 'stop'
   auto_start_machines = true
   min_machines_running = 0
-  processes = ["app"]
+  processes = ['app']
 
   [http_service.concurrency]
-    type = "requests"
-    soft_limit = 4
+    type = 'requests'
     hard_limit = 8
+    soft_limit = 4
 
   [[http_service.checks]]
-    grace_period = "10s"
-    interval = "30s"
-    method = "GET"
-    timeout = "5s"
-    path = "/health"
+    interval = '30s'
+    timeout = '5s'
+    grace_period = '10s'
+    method = 'GET'
+    path = '/health'
 
 [[vm]]
-  # PyMuPDF rendering during verify is the memory peak; 1 GB is comfortable.
-  size = "shared-cpu-1x"
-  memory = "1gb"
+  size = 'shared-cpu-1x'
+  memory = '1gb'
+  cpu_kind = 'shared'
   cpus = 1
+  memory_mb = 1024
