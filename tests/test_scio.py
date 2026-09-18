@@ -145,3 +145,138 @@ def test_portfolio_origins_pass_preflight(cors_client, origin):
 ])
 def test_other_origins_are_refused(cors_client, origin):
     assert not allowed(cors_client, origin)
+
+
+# ------------------------------------------------------- two option sets
+# An exercise asking two questions about one stem carries two runs of options
+# and two answers. Where the runs part cannot be read off the letters - the
+# 2026 tests break (A)-(D) / (E)-(H), the 2019 ones (A)-(E) / (F)-(J) - so
+# `option_sets` reads it off the vertical rhythm instead. Getting this wrong
+# makes the second answer look like a contradiction and leaves it bold, so pin
+# the rhythms taken from the real tests. No PDF needed: the input is geometry.
+
+from app.scio.strip_answers import LABEL, option_sets
+
+
+def fake(labels, ys):
+    """Options at baselines `ys`, in the shape `option_sets` consumes."""
+    items, pos = [], {}
+    for n, (lbl, y) in enumerate(zip(labels, ys)):
+        pos[n] = (49.0, y)
+        items.append((lbl, [(n, "F1", "text", 0.0, 0.0)]))
+    return items, pos
+
+
+def test_single_option_set_is_never_split():
+    items, pos = fake("ABCD", [627.0, 615.0, 603.0, 591.0])
+    assert option_sets(items, pos) == [0, 0, 0, 0]
+
+
+def test_two_sets_split_at_the_heading_gap_2026_layout():
+    # OSP_NSZ_2025_2026_T5_A p3 ex 7: (A)-(D), "antonymum", (E)-(H)
+    items, pos = fake("ABCDEFGH",
+                      [627.0, 614.8, 603.0, 591.0, 556.8, 544.9, 532.9, 520.9])
+    assert option_sets(items, pos) == [0, 0, 0, 0, 1, 1, 1, 1]
+
+
+def test_two_sets_split_at_the_heading_gap_2019_layout():
+    # "OSP brezen I 2019 A" p3 ex 7: (A)-(E), "antonymum", (F)-(J)
+    items, pos = fake("ABCDEFGHIJ",
+                      [627.0, 615.0, 603.0, 591.0, 578.8,
+                       544.9, 532.8, 520.9, 508.9, 496.9])
+    assert option_sets(items, pos) == [0, 0, 0, 0, 0, 1, 1, 1, 1, 1]
+
+
+def test_uneven_formula_options_stay_one_set():
+    # p17 ex 57: formula options, rows 17-26pt apart. The widest step is still
+    # under twice the median, so it is layout, not a second question.
+    items, pos = fake("ABCD", [560.0, 542.4, 516.4, 499.4])
+    assert option_sets(items, pos) == [0, 0, 0, 0]
+
+
+def test_a_new_column_is_not_a_new_set():
+    # (C) sits back at the top of the right-hand column: a negative step.
+    items, pos = fake("ABCD", [600.0, 588.0, 700.0, 688.0])
+    assert option_sets(items, pos) == [0, 0, 0, 0]
+
+
+def test_labels_run_from_a_to_j():
+    assert [LABEL.fullmatch(f"({c})") is not None
+            for c in "ABCDEFGHIJ"] == [True] * 10
+    assert LABEL.fullmatch("(K)") is None
+
+
+# --------------------------------------------------- baselines and T*
+# `positions` feeds every geometric decision in the stripper. It used to ignore
+# `T*`, so from the first one on a page every baseline read one line too high -
+# which made a mid-line re-anchor look like a new line, and the spacing repair
+# then left it alone and opened a gap inside the answer ("legislativn ě").
+
+from app.scio.strip_answers import positions
+
+
+class Op:
+    """Stand-in for a pikepdf content-stream instruction."""
+
+    def __init__(self, operator, *operands):
+        self.operator = operator
+        self.operands = operands
+
+
+def test_td_sets_the_leading_that_t_star_then_uses():
+    ops = [Op("BT"),
+           Op("Tm", 10.0, 0, 0, 10.0, 50.0, 700.0),
+           Op("Tj", b"a"),
+           Op("TD", 0.0, -1.2),          # moves a line down, leading := 1.2
+           Op("Tj", b"b"),
+           Op("T*"),                     # same move, named by the leading
+           Op("Tj", b"c")]
+    pos = positions(ops)
+    assert pos[2] == pytest.approx((50.0, 700.0))
+    assert pos[4] == pytest.approx((50.0, 688.0))
+    assert pos[6] == pytest.approx((50.0, 676.0))
+
+
+def test_tl_sets_the_leading_too():
+    ops = [Op("Tm", 10.0, 0, 0, 10.0, 50.0, 700.0),
+           Op("TL", 1.5),
+           Op("Tj", b"a"),
+           Op("T*"),
+           Op("Tj", b"b")]
+    pos = positions(ops)
+    assert pos[4] == pytest.approx((50.0, 685.0))
+
+
+def test_t_star_returns_to_the_line_start_not_the_pen():
+    # T* is relative to the line matrix, so the horizontal move made inside the
+    # line is not carried over.
+    ops = [Op("Tm", 10.0, 0, 0, 10.0, 50.0, 700.0),
+           Op("TD", 2.0, -1.2),
+           Op("Tj", b"a"),
+           Op("Td", 5.0, 0.0),           # advance within the line
+           Op("Tj", b"b"),
+           Op("T*"),
+           Op("Tj", b"c")]
+    pos = positions(ops)
+    assert pos[2] == pytest.approx((70.0, 688.0))
+    assert pos[4] == pytest.approx((120.0, 688.0))
+    assert pos[6] == pytest.approx((120.0, 676.0))
+
+
+def test_quote_shows_on_the_next_line():
+    ops = [Op("Tm", 10.0, 0, 0, 10.0, 50.0, 700.0),
+           Op("TL", 1.2),
+           Op("Tj", b"a"),
+           Op("'", b"b")]
+    pos = positions(ops)
+    assert pos[3] == pytest.approx((50.0, 688.0))
+
+
+def test_tm_reanchors_and_clears_the_drift():
+    ops = [Op("Tm", 10.0, 0, 0, 10.0, 50.0, 700.0),
+           Op("TD", 0.0, -1.2),
+           Op("Tj", b"a"),
+           Op("Tm", 10.0, 0, 0, 10.0, 241.2, 688.0),   # mid-line re-anchor
+           Op("Tj", b"b")]
+    pos = positions(ops)
+    assert pos[2][1] == pytest.approx(pos[4][1]), "same baseline, not a new line"

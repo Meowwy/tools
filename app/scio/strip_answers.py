@@ -7,7 +7,8 @@ Two marking styles are used in this document:
      options are regular. (The "(A)".."(D)" labels are bold on every option, so
      the label itself is never evidence; only the text after it counts.)
      Some exercises ask two questions about one stem and carry two sets of
-     options, "(A)".."(D)" and "(E)".."(H)", each with its own answer.
+     options, each with its own answer - "(A)".."(D)" and "(E)".."(H)" in the
+     2026 tests, "(A)".."(E)" and "(F)".."(J)" in the 2019 ones.
   2. FRAME - a thin black rectangle drawn around one whole option. Used where
      the option is a formula or a chart, which cannot be bolded. It is painted
      as 8 filled `re`/`f` rects (corners + edges), Word table-border style.
@@ -61,7 +62,9 @@ def decode(s, fi):
 SRC = "OSP_NSZ_2025_2026_T5_A.pdf"   # override with --src
 OUT = "OSP_NSZ_2025_2026_T5_A_bezOdpovedi.pdf"
 
-LABEL = re.compile(r"\([A-H]\)")
+# Scio labels the options (A) onwards and never past (J): the synonym /
+# antonym pages run (A)-(E) for one question and (F)-(J) for the next.
+LABEL = re.compile(r"\([A-J]\)")
 EXNUM = re.compile(r"^\s*\d{1,2}\.\s*$")
 # Word-formation exercises have no options at all: the answer is a bold word
 # standing where the gap belongs, cued by a capitalised prompt in brackets
@@ -196,21 +199,39 @@ def between(ops, a, b):
 
 
 def positions(ops):
-    """Device-space origin of every show-text run, by tracking the text matrix."""
+    """Device-space origin of every show-text run, by tracking the text matrix.
+
+    `T*` (and the `'` / `"` that imply it) move down by the leading instead of
+    naming an offset, so the leading has to be tracked too: `TL` sets it, and so
+    does every `TD`. Miss those and every baseline after the first `T*` reads one
+    line too high until the next `Tm` or `BT` resets it - which silently turns a
+    mid-line re-anchor into what looks like a new line, and the spacing repair
+    in process_page() then declines to move it.
+    """
     pos = {}
     tm = tlm = [1.0, 0, 0, 1.0, 0, 0]
+    lead = 0.0
+
+    def move(tx, ty):
+        a, b, c, d, e, f = tlm
+        return [a, b, c, d, tx * a + ty * c + e, tx * b + ty * d + f]
+
     for i, o in enumerate(ops):
         nm = str(o.operator)
         if nm == "BT":
             tm = tlm = [1.0, 0, 0, 1.0, 0, 0]
         elif nm == "Tm":
             tm = tlm = [float(x) for x in o.operands]
+        elif nm == "TL":
+            lead = float(o.operands[0])
         elif nm in ("Td", "TD"):
             tx, ty = float(o.operands[0]), float(o.operands[1])
-            a, b, c, d, e, f = tlm
-            tlm = [a, b, c, d, tx * a + ty * c + e, tx * b + ty * d + f]
-            tm = list(tlm)
-        elif nm in ("Tj", "TJ", "'", '"'):
+            if nm == "TD":
+                lead = -ty
+            tm = tlm = move(tx, ty)
+        elif nm in ("T*", "'", '"'):
+            tm = tlm = move(0.0, -lead)
+        if nm in ("Tj", "TJ", "'", '"'):
             pos[i] = (tm[4], tm[5])
     return pos
 
@@ -269,6 +290,35 @@ def options(ops, runs, pos):
         if body:
             out.append((lbl, body))
     return out
+
+
+def option_sets(items, pos):
+    """Which answer set each option of one exercise belongs to, in page order.
+
+    An exercise that asks two questions about one stem carries two runs of
+    options, each with its own answer. The letters do not restart between them
+    and the boundary moves with the test: OSP 2026 runs (A)-(D) then (E)-(H),
+    the 2019 synonym/antonym pages run (A)-(E) then (F)-(J). So the split is
+    read off the layout instead, where it is unambiguous: the second run is
+    introduced by its own heading ("antonymum"), which breaks the vertical
+    rhythm of the options. Inside a set the step from one option to the next is
+    one line - 12pt in every test seen, up to 1.5x that where the options are
+    formulas - while a set boundary is about three lines, so twice the median
+    step separates the two cleanly.
+
+    A non-positive step means the next option sits higher on the page, i.e. a
+    new column, which is layout, not a new question - never a boundary.
+    """
+    steps = [pos[a[1][-1][0]][1] - pos[b[1][0][0]][1]
+             for a, b in zip(items, items[1:])]
+    up = sorted(g for g in steps if g > 0)
+    pitch = up[len(up) // 2] if up else 0.0
+    ids, s = [0], 0
+    for g in steps:
+        if pitch and g > 2.0 * pitch:
+            s += 1
+        ids.append(s)
+    return ids
 
 
 # -------------------------------------------------------------------- frames
@@ -348,15 +398,20 @@ def process_page(page, fpage, log):
     # carries bold text while its siblings do not - a comparative test, because
     # a formula option may have only a stray bold comma amid italic/Symbol math
     # (ex. 59), so "every run is bold" would miss it.
-    # An exercise may carry two option sets - "(A)".."(D)" for one question and
-    # "(E)".."(H)" for a second - so the comparative test runs per set, not per
-    # exercise, or the two bold answers would look like a contradiction.
+    # An exercise may carry two option sets - one per question - so the
+    # comparative test runs per set, not per exercise, or the two bold answers
+    # would look like a contradiction. Where the sets part is a layout question,
+    # not a question about the letters; see option_sets().
     opts_list = options(ops, runs, pos)
-    groups = {}
+    per_ex = {}
     for lbl, body in opts_list:
-        groups.setdefault((exnum.get(body[0][0]), lbl[1] >= "E"), []).append((lbl, body))
+        per_ex.setdefault(exnum.get(body[0][0]), []).append((lbl, body))
+    groups = {}
+    for ex, items in per_ex.items():
+        for sid, it in zip(option_sets(items, pos), items):
+            groups.setdefault((ex, sid), []).append(it)
 
-    for (ex, _set), items in groups.items():
+    for (ex, sid), items in groups.items():
         hot = [it for it in items if any(r[1] in b2r for r in it[1])]
         if len(hot) != 1:
             if len(hot) > 1:
@@ -365,7 +420,7 @@ def process_page(page, fpage, log):
             continue
         lbl, body = hot[0]
         text = "".join(r[2] for r in body).strip()
-        marks.append(("bold", ex, lbl, text))
+        marks.append(("bold", ex, lbl, text, sid))
         log.append(f"    bold  ex {str(ex):>3}  {lbl} {text[:60]!r}")
 
         # Walk the option's runs in order carrying two accumulators:
@@ -398,17 +453,22 @@ def process_page(page, fpage, log):
                 wrap[i] = (new_f, size, f)
             take = 0.0 if last else pending
             end = body[n + 1][0] if not last else len(ops)
+            stop = end
             for x in range(i + 1, end):
                 nm = str(ops[x].operator)
                 if nm in ("TD", "Td"):
                     tx, ty = float(ops[x].operands[0]), float(ops[x].operands[1])
-                    if abs(ty) < 1e-9:
-                        retd[x] = retd.get(x, tx) + take - (off if last else 0.0)
-                        off += take
-                    else:
+                    if abs(ty) > 1e-9:                  # line return
                         retd[x] = retd.get(x, tx) - off
                         off = 0.0
+                    elif last:                          # same line, past the
+                        retd[x] = retd.get(x, tx) - off  # answer: give it all
+                        off = 0.0                        # back, absorb nothing
+                    else:                               # same line, absorb
+                        retd[x] = retd.get(x, tx) + take
+                        off += take
                     pending = 0.0
+                    stop = x
                     break
                 if nm == "Tm":
                     a, e, fy = (float(ops[x].operands[0]), float(ops[x].operands[4]),
@@ -419,9 +479,30 @@ def process_page(page, fpage, log):
                     else:
                         off = 0.0
                     pending = 0.0
+                    stop = x
                     break
                 if nm in ("BT", "ET"):
                     off = pending = 0.0
+                    stop = x
+                    break
+
+            # The scan above stops at the operator that absorbs `pending`. If
+            # the line return is a LATER operator in the same window it still
+            # has to hand `off` back, or the option's next line keeps the whole
+            # narrowing of this one. It hides there whenever a run sits between
+            # the two: `options()` drops whitespace-only runs, and the space
+            # that ends a line is exactly that, so its line return is invisible
+            # to the scan above. A same-line move in between is already
+            # relative to a corrected line matrix and is left alone.
+            for x in range(stop + 1, end) if off else ():
+                nm = str(ops[x].operator)
+                if nm in ("TD", "Td"):
+                    tx, ty = float(ops[x].operands[0]), float(ops[x].operands[1])
+                    if abs(ty) > 1e-9:
+                        retd[x] = retd.get(x, tx) - off
+                        off = 0.0
+                        break
+                elif nm in ("Tm", "BT", "ET"):
                     break
 
     # Word-formation gap-fill: no options anywhere in the exercise, and a
@@ -478,14 +559,14 @@ def process_page(page, fpage, log):
                         break
                 elif nm in ("Tm", "BT", "ET"):
                     break
-            marks.append(("gap", ex, t.strip(), ""))
+            marks.append(("gap", ex, t.strip(), "", None))
             log.append(f"    gap   ex {str(ex):>3}  {t.strip()!r} -> {GAP!r}"
                        f"  (pad {pad:.4f} each side, grow {grow:+.4f})")
 
     for lbl, fr in answer_frames(ops, fpage, float(page.MediaBox[3])):
         x0, y0, x1, y1 = fr["box"]
         ex = exnum.get(max((i for i in exnum if i < min(fr["idx"])), default=None))
-        marks.append(("frame", ex, lbl, ""))
+        marks.append(("frame", ex, lbl, "", None))
         log.append(f"    frame ex {str(ex):>3}  {lbl} box=({x0:.1f},{y0:.1f},{x1:.1f},{y1:.1f})")
         for i in fr["idx"]:
             drop.add(i)
@@ -564,8 +645,8 @@ if __name__ == "__main__":
 
     print(f"\nTOTAL: bold={tot_b} frame={tot_f} gap={tot_g} sum={tot_b+tot_f+tot_g}")
     seen = {}
-    for pg, kind, ex, lbl, _ in allmarks:
-        seen.setdefault(ex, []).append(f"p{pg}:{lbl}:{kind}")
+    for pg, kind, ex, lbl, _txt, sid in allmarks:
+        seen.setdefault(ex, []).append((f"p{pg}:{lbl}:{kind}", sid))
     line = f"exercises covered: {len(seen)}"
     if args.total:
         missing = [n for n in range(1, args.total + 1) if str(n) not in seen]
@@ -575,15 +656,15 @@ if __name__ == "__main__":
     print(line)
     for k, v in seen.items():
         if len(v) > 1:
-            labels = {x.split(":")[1] for x in v}
-            sets = {x.split(":")[1][1] >= "E" for x in v}
+            labels = {x.split(":")[1] for x, _ in v}
+            sets = {sid for _, sid in v if sid is not None}
             if len(labels) == 1:
                 kind = "double-marked, consistent"      # bold AND framed
             elif len(sets) == len(v):
-                kind = "two option sets"                # (A)-(D) plus (E)-(H)
+                kind = "two option sets"                # one answer per question
             else:
                 kind = "CONFLICT"
-            print(f"  ex {k}: {v}  -> {kind}")
+            print(f"  ex {k}: {[x for x, _ in v]}  -> {kind}")
     if args.apply:
         pdf.save(args.out)
         print(f"\nwrote {args.out}")

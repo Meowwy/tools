@@ -36,6 +36,7 @@ class Mark:
     exercise: str | None
     label: str         # option label "(C)" for bold/frame, the source text for gap
     text: str          # answer text for bold, "" otherwise
+    option_set: int | None = None   # 0/1 for an exercise asking two questions
 
 
 @dataclass
@@ -73,11 +74,12 @@ def _answer_key(marks: list[Mark]) -> tuple[int, list[str]]:
         if len(hits) < 2:
             continue
         labels = {h.split(":")[1] for h in hits}
-        sets = {h.split(":")[1][1] >= "E" for h in hits}
+        sets = {m.option_set for m in marks
+                if m.exercise == ex and m.option_set is not None}
         if len(labels) == 1:
             continue                      # double-marked (bold AND framed)
         if len(sets) == len(hits):
-            continue                      # two option sets, (A)-(D) plus (E)-(H)
+            continue                      # two option sets, one answer each
         conflicts.append(f"ex {ex}: {hits}")
     return len(seen), conflicts
 
@@ -108,8 +110,9 @@ def strip(pdf_bytes: bytes, total: int | None = None, apply: bool = True) -> Str
             tot_b += nb
             tot_f += nf
             tot_g += ng
-            marks += [Mark(page=p + 1, kind=k, exercise=ex, label=str(lbl), text=txt)
-                      for k, ex, lbl, txt in page_marks]
+            marks += [Mark(page=p + 1, kind=k, exercise=ex, label=str(lbl),
+                           text=txt, option_set=sid)
+                      for k, ex, lbl, txt, sid in page_marks]
             log.append(f"page {p + 1:2d}: bold={nb} frame={nf} gap={ng}")
             log += page_log
             if apply:
