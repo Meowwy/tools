@@ -25,7 +25,7 @@ Tests that exercise real answer detection are skipped unless `SCIO_TEST_PDF`
 points at a real Scio test PDF (they are copyrighted and not in the repo):
 
 ```powershell
-$env:SCIO_TEST_PDF = "D:\1 Projects\fix-scio\OSP_NSZ_2025_2026_T5_A.pdf"
+$env:SCIO_TEST_PDF = "C:\path\to\OSP_NSZ_2025_2026_T5_A.pdf"
 .\.venv\Scripts\python.exe -m pytest tests -q
 ```
 
@@ -34,19 +34,22 @@ $env:SCIO_TEST_PDF = "D:\1 Projects\fix-scio\OSP_NSZ_2025_2026_T5_A.pdf"
 A FastAPI service that exposes personal tools as HTTP endpoints for an Astro
 site hosted on Netlify. One tool so far: the Scio answer stripper.
 
-The layering matters, because the interesting code is not ours:
+The layering matters, because the interesting code is deliberately kept
+ignorant of the API:
 
-- **`app/scio/`** — a vendored copy of the scripts from `D:\1 Projects\fix-scio`
-  (`strip_answers.py`, `verify_answers_cli.py`). Treat these as upstream. The
-  **only** local edit is guarding `strip_answers.py`'s `sys.stdout` rebinding
-  behind `if __name__ == "__main__"`, which a server process cannot tolerate.
-  Keep it that way so upstream fixes can be pulled across with a plain diff —
-  put adaptations in the service layer instead.
+- **`app/scio/`** — the stripper itself (`strip_answers.py`,
+  `verify_answers_cli.py`). These used to be vendored from a separate fix-scio
+  project; that project is gone and this repo is now the only home, so fix bugs
+  here. They must stay runnable standalone
+  (`python -m app.scio.strip_answers --src T.pdf --total 66 --apply`) and must
+  not learn anything about HTTP — adaptations go in the service layer. The one
+  concession to being imported is guarding `strip_answers.py`'s `sys.stdout`
+  rebinding behind `if __name__ == "__main__"`, which a server cannot tolerate.
 - **`app/services/scio.py`** — re-implements `strip_answers.py`'s `__main__`
   block against `io.BytesIO` and turns the printed report into dataclasses.
   `verify()` shells out to `verify_answers_cli.py` as a subprocess rather than
-  refactoring it, again to avoid drift; it is slow (renders every page at 2x)
-  and therefore opt-in.
+  folding it in, so the API's checks are exactly the CLI's; it is slow (renders
+  every page at 2x) and therefore opt-in.
 - **`app/routers/scio.py`** — validation (magic bytes, size, page count,
   encryption) and the two response shapes. Raises `HTTPException`; the service
   layer raises `ScioError`, which the router maps to 422.
@@ -65,9 +68,14 @@ The layering matters, because the interesting code is not ours:
 - **`--total` is the only real safety net.** Without it the script cannot tell a
   missed answer from a test that has none, so `total` is plumbed through both
   endpoints and surfaces as `report.missing`.
-- Regression benchmark from the upstream README, reproduced by the smoke test:
+- Regression benchmark (the PDFs are Scio's and are not in the repo):
   `OSP_NSZ_2025_2026_T5_A.pdf` → `bold=66 frame=4 gap=0`, 66/66 exercises;
-  `AJ_březen2026.pdf` → `bold=52 frame=0 gap=8`, 60/60.
+  `OSP_NSZ_2025_2026_T5_B.pdf` → `bold=65 frame=4 gap=0`, 66/66;
+  `AJ_březen2026.pdf` → `bold=52 frame=0 gap=8`, 60/60;
+  `OSP březen I 2019 A.pdf` → `bold=67 frame=2 gap=0`, 66/66. All five checks in
+  `verify_answers_cli.py` pass cleanly on each.
+- Docs: `README.md` is the user-facing guide to the stripper, `DOCUMENTATION.md`
+  describes the HTTP service and the deployment.
 
 ### Adding another tool
 

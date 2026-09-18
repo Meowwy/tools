@@ -1,4 +1,4 @@
-"""In-memory driver for the vendored fix-scio scripts.
+"""In-memory driver for the scripts in `app/scio`.
 
 `strip_answers.py` is a CLI that reads and writes files; the API needs the same
 work done on bytes, with the per-page report returned as data instead of
@@ -148,9 +148,10 @@ def strip(pdf_bytes: bytes, total: int | None = None, apply: bool = True) -> Str
 def verify(original: bytes, stripped: bytes, timeout: int = 120) -> list[str]:
     """Run the vendored `verify_answers_cli.py` and return its output lines.
 
-    The checker is kept verbatim from upstream and driven as a subprocess, so
-    its five checks never drift from the ones documented in the fix-scio README.
-    It renders every page at 2x, so it is slow — the API only runs it on request.
+    The checker is driven as a subprocess rather than folded into this
+    module, so its five checks stay exactly the ones the CLI runs and the two
+    cannot drift apart. It renders every page at 2x, so it is slow — the API
+    only runs it on request.
     """
     with tempfile.TemporaryDirectory() as tmp:
         a = os.path.join(tmp, "a.pdf")

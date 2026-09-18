@@ -1,351 +1,247 @@
-# personal-tools-api
+# unbold-scio: odstranit vyznačení správných odpovědí ze scio testů
 
-FastAPI služba, která vystavuje osobní nástroje jako HTTP API. Běží na
-[Fly.io](https://fly.io), volá se z Astro webu hostovaného na Netlify.
+Scio zveřejňuje cvičné testy pouze s vyznačenými odpověďmi. Script
+`app/scio/strip_answers.py` umí v pdf verzi testu najít vyznačené odpovědi
+a zvýraznění odstranit.
 
-Zatím obsahuje jeden nástroj: **odstraňovač vyznačených odpovědí ze scio testů**
-(skripty z `D:\1 Projects\fix-scio`, zabalené jako endpoint).
+Jsou dvě cesty, jak ho použít:
 
----
-
-## Co je potřeba udělat, aby plán fungoval
-
-Stručný přehled; detaily v sekcích níž.
-
-| # | Krok | Kde | Stav |
-| - | ---- | --- | ---- |
-| 1 | Naklonovat / commitnout tento repozitář | lokálně | ⬜ commitnuto, pořád chybí remote |
-| 2 | `fly launch --no-deploy` a zvolit jméno aplikace | terminál | ✅ `personal-tools-api`, region `ams` |
-| 3 | `CORS_ORIGINS` — pro `pavel-koleckar.cz` už nastaveno | `fly.toml` | ✅ `fly launch` to přepsal, vráceno zpět |
-| 4 | `fly deploy` | terminál | ✅ |
-| 5 | Ověřit `https://<app>.fly.dev/health` a `/docs` | prohlížeč | ✅ |
-| 6 | Na Astro webu udělat stránku s formulářem | Netlify | ✅ `/scio`, adresa API je v `src/config.ts` |
-
-Hotové je všechno ostatní: skripty jsou zabalené, API běží, testy procházejí,
-Docker image a `fly.toml` jsou připravené.
+- **Přes web** — nahrajete PDF na [pavel-koleckar.cz/scio](https://pavel-koleckar.cz/scio)
+  a stáhnete si test bez odpovědí. Nic se nikam neukládá.
+- **Z příkazové řádky** — popsáno níž. Chcete-li ho volat jako HTTP API nebo
+  na něm něco stavět, popis služby je v [DOCUMENTATION.md](DOCUMENTATION.md).
 
 ---
 
-## Jak to funguje
+## Požadavky
+
+Abyste script spustili, musíte mít nainstalovaný python (vyvíjeno na 3.11)
+a stažené tyto 2 balíčky:
 
 ```
-Astro web (Netlify)  ──POST multipart/form-data──►  personal-tools-api (Fly.io)
-   uživatel nahraje PDF                               strip_answers.py
-   ◄── JSON: report + PDF v base64 ────────────────    (+ verify_answers.py)
+pip install pikepdf PyMuPDF
 ```
-
-PDF se nikam neukládá — zpracuje se v paměti a odešle zpátky. Nic si
-neuchováváme, žádná databáze.
-
-⚠️ **Report je zároveň klíč správných odpovědí.** Skript nikam neukládá, která
-možnost byla správně — jakmile se PDF přepíše, je ta informace pryč. Proto
-endpoint vrací report *spolu* s PDF v jedné odpovědi. Pokud chcete klíč,
-uložte si ho z reportu.
 
 ---
 
-## API
+## Základní použití: Odstranění zvýraznění odpovědí
 
-Interaktivní dokumentace je na `/docs` (Swagger) a `/redoc`.
+Dva základní příkazy, spouštěné z kořene repozitáře:
 
-### `POST /api/scio/analyze` — běh nanečisto
+**1. Nainstalovat balíčky** — stačí jednou
 
-Odpovídá `python strip_answers.py --src TEST.pdf --total 60`. Nic nemění,
-jen vypíše, co našel.
-
-| pole | typ | povinné | význam |
-| ---- | --- | ------- | ------ |
-| `file` | soubor | ano | PDF scio testu s vyznačenými odpověďmi |
-| `total` | int | ne | počet otázek v testu — kontrola, že nic nechybí |
-
-```jsonc
-{
-  "report": {
-    "pages": 20,
-    "bold": 66, "frame": 4, "gap": 0,
-    "total_found": 70,
-    "exercises_covered": 66,
-    "expected_total": 66,
-    "missing": [],          // čísla úloh, u kterých se odpověď nenašla
-    "conflicts": [],        // úlohy s nejednoznačným vyznačením
-    "marks": [
-      { "page": 2, "kind": "bold", "exercise": "1",
-        "label": "(B)", "text": "jasné – čilejší" }
-    ],
-    "log": ["page  2: bold=4 frame=0 gap=0", "    bold  ex   1  (B) 'jasné – čilejší'"]
-  }
-}
+```
+pip install pikepdf PyMuPDF
 ```
 
-`kind` je `bold` (tučná odpověď), `frame` (orámovaná) nebo `gap` (doplňování
-slovního tvaru).
+**2. Odstranit odpovědi**
 
-### `POST /api/scio/strip` — ostrý běh
-
-Odpovídá `strip_answers.py --apply`.
-
-| pole | typ | výchozí | význam |
-| ---- | --- | ------- | ------ |
-| `file` | soubor | — | PDF scio testu |
-| `total` | int | — | počet otázek (kontrola pokrytí) |
-| `format` | `json` \| `pdf` | `json` | jak vrátit výsledek |
-| `verify` | bool | `false` | spustit i `verify_answers.py` (jen u `format=json`) |
-
-`format=json` (doporučeno — v jednom kole dostanete klíč i soubor):
-
-```jsonc
-{
-  "report": { /* jako u /analyze */ },
-  "filename": "OSP_NSZ_2025_2026_T5_A_bezOdpovedi.pdf",
-  "pdf_base64": "JVBERi0xLjQK…",
-  "verify": ["=== 1. text integrity …", "  pages with differing text: 0", "…"]
-}
 ```
-
-`format=pdf` vrátí rovnou soubor (`Content-Disposition: attachment`), report se
-zahodí.
-
-`verify=true` spustí všech pět kontrol z fix-scio README. Je to **pomalé** —
-vykresluje každou stránku ve 2× zvětšení, u dvacetistránkového testu to trvá
-jednotky sekund. Pro běžné použití nechte vypnuté.
-
-### Chybové stavy
-
-| kód | kdy |
-| --- | --- |
-| 400 | prázdný soubor, nečitelné nebo zaheslované PDF |
-| 413 | soubor > `MAX_UPLOAD_BYTES`, nebo víc stran než `MAX_PAGES` |
-| 415 | nahraný soubor není PDF |
-| 422 | nenašla se ani jedna vyznačená odpověď |
-
-Text chyby je v `detail` a je česky — dá se zobrazit uživateli přímo.
-
-### `GET /health`
-
-`{"status": "ok"}`. Používá to health check na Fly.
+python -m app.scio.strip_answers --src TEST.pdf --out TEST_bezOdpovedi.pdf --apply
+```
 
 ---
 
-## Lokální vývoj
+## Další pokročilé možnosti, které je možné udělat - detailní přehled
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
-```
-
-Otevřete <http://127.0.0.1:8000/docs> a zkuste endpoint přímo z prohlížeče.
-
-### Testy
-
-```powershell
-.\.venv\Scripts\python.exe -m pytest tests -q
-```
-
-Testy, které potřebují skutečný scio test, se přeskočí, dokud jim ho
-neukážete (PDF jsou Scia, v repu nejsou):
-
-```powershell
-$env:SCIO_TEST_PDF = "D:\1 Projects\fix-scio\OSP_NSZ_2025_2026_T5_A.pdf"
-.\.venv\Scripts\python.exe -m pytest tests -q
-```
-
-Ověřeno proti oběma referenčním testům — výsledky sedí s fix-scio README:
+Celý postup od nuly po hotový test bez odpovědí:
 
 ```
-OSP_NSZ_2025_2026_T5_A.pdf   20 stran   bold=66 frame=4 gap=0   66/66 úloh
-AJ_březen2026.pdf            12 stran   bold=52 frame=0 gap=8   60/60 úloh
+# 1. ověřte, že máte Python (vyvíjeno na 3.11)
+python --version
+
+# 2. nainstalujte balíčky - stačí jednou
+pip install pikepdf PyMuPDF
+
+# 3. přejděte do kořene tohoto repozitáře
+
+# 4. BĚH NANEČISTO - nic nezapisuje, jen vypíše, co by odstranil (total nastavte na počet otázek v testu)
+python -m app.scio.strip_answers --src TEST.pdf --total 60
+
+# 5. OSTRÝ BĚH - když report sedí, spusťte:
+python -m app.scio.strip_answers --src TEST.pdf --out TEST_bezOdpovedi.pdf --total 60 --apply
+
+# 6. ověřte, že se v PDF nezměnilo nic jiného než odpovědi
+python app/scio/verify_answers_cli.py TEST.pdf TEST_bezOdpovedi.pdf
 ```
 
-a všech pět kontrol ve `verify` projde čistě.
+Místo `TEST.pdf` dosaďte název svého testu a místo `60` počet otázek v něm.
+Testované PDF musí ležet v kořeni repozitáře, nebo zadejte celou cestu.
 
 ---
 
-## Nasazení na Fly.io
+## Použití detailněji
 
-Lokálně neběží Docker daemon, ale nevadí — Fly image sestaví na svém vzdáleném
-builderu.
+### 1. Běh nanečisto
 
-```powershell
-# 1. vytvořit aplikaci (jméno si zvolte; NEspouštět deploy hned)
-fly launch --no-deploy
-
-# 2. nasadit
-fly deploy
-
-# 3. ověřit
-fly status
-fly logs
-curl https://<jmeno-aplikace>.fly.dev/health
+```
+python -m app.scio.strip_answers --src TEST.pdf --total 60
 ```
 
-`fly launch` přepíše `app` a případně `primary_region` ve `fly.toml`. Ostatní
-nastavení (env, health check, autostop) nechte být.
+Nic nezapisuje. Vypíše každou nalezenou odpověď, aby se dalo zkontrolovat, že sctipt funguje správně:
 
-### Než nasadíte: nastavte CORS
+Parametr `--total` je nepovinný. Bez něj běh sice vypíše, kolik úloh bylo
+pokryto, ale neřekne, jestli nějaká nebyla přehlédnuta:
 
-Tohle je jediná věc, která rozbije volání z webu, i když API jinak funguje.
-Prohlížeč požadavek z Netlify webu zablokuje, dokud tam vaše doména není.
-Pro portfolio na `pavel-koleckar.cz` je ve `fly.toml` nastaveno:
+Zadávejte ho tedy vždy, když počet otázek znáte — je to jediná kontrola, která
+odhalí odpověď, kterou skript nedetekoval.
 
-```toml
-[env]
-  CORS_ORIGINS = "https://pavel-koleckar.cz,https://www.pavel-koleckar.cz,http://localhost:4321"
-  CORS_ORIGIN_REGEX = '^https://([\w-]+--)?pavel-koleckar-portfolio\.netlify\.app$'
+### 2. Ostrý běh - odtučnění odpovědí
+
+```
+python -m app.scio.strip_answers --src TEST.pdf --out TEST_bezOdpovedi.pdf --total 60 --apply
 ```
 
-Pravidla, na kterých se to nejčastěji zasekne:
+| přepínač  | význam                                                                                                                               |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `--src`   | vstupní PDF (výchozí: `OSP_NSZ_2025_2026_T5_A.pdf`)                                                                                  |
+| `--out`   | výstupní PDF (výchozí: `OSP_NSZ_2025_2026_T5_A_bezOdpovedi.pdf`)                                                                     |
+| `--total` | počet otázek v testu. Nepovinné — pokud je zadán, musí být nalezena každá úloha od 1 do `--total`; pokud chybí, kontrola se přeskočí |
+| `--apply` | **skutečně provést odtučnění**; bez něj skript pouze reportuje co by udělal a ukáže odpovědi                                         |
 
-- **Origin je jen schéma + doména (+ port).** Žádné lomítko na konci, žádná
-  cesta. `https://pavel-koleckar.cz/` nebo `https://pavel-koleckar.cz/nastroje`
-  jsou špatně.
-- **`http://` a `https://` jsou různé originy.** V produkci stačí `https://`,
-  Netlify stejně přesměrovává.
-- **`www.` je taky jiný origin**, proto je v seznamu zvlášť. Netlify jednu
-  variantu přesměrovává na druhou podle toho, kterou máte jako primární doménu,
-  takže rozhoduje ta, ze které se stránka nakonec načte — mít tam obě je
-  nejjednodušší.
-- **`pavel-koleckar-portfolio.netlify.app` v seznamu být nemusí** — pokryje ho
-  regex, stejně jako deploy previews
-  (`deploy-preview-12--pavel-koleckar-portfolio.netlify.app`) a branch deploys.
-  Regex je schválně omezený na tenhle jeden web; `^https://.*\.netlify\.app$`
-  by dovolil volat API komukoliv, kdo si na Netlify něco nasadí.
-- `http://localhost:4321` je výchozí port `astro dev`. Když si ho změníte,
-  upravte i tady.
+### 3. Ověření
 
-Ověřeno testy (`test_portfolio_origins_pass_preflight` a
-`test_other_origins_are_refused`), takže se to nerozbije potichu.
+Scriptem `verify_answers_cli.py` můžete automaticky ověřit, že se odstranění
+odpovědí provedlo správně.
 
-Změna env proměnné vyžaduje `fly deploy` (ne restart).
+```
+python app/scio/verify_answers_cli.py TEST.pdf TEST_bezOdpovedi.pdf
+```
 
-### Konfigurace
+Pět nezávislých kontrol:
 
-| proměnná | výchozí | význam |
-| -------- | ------- | ------ |
-| `CORS_ORIGINS` | `http://localhost:4321` | čárkou oddělené domény, které smí API volat z prohlížeče |
-| `CORS_ORIGIN_REGEX` | (prázdné) | regex pro další povolené domény, typicky Netlify previews |
-| `MAX_UPLOAD_BYTES` | `26214400` (25 MB) | limit velikosti nahraného PDF |
-| `MAX_PAGES` | `80` | limit počtu stran |
-| `VERIFY_TIMEOUT_S` | `120` | timeout pro `verify=true` |
-
-### Náklady a chování stroje
-
-`fly.toml` je nastavený na `auto_stop_machines = "stop"` a
-`min_machines_running = 0`, takže se stroj mezi použitími vypne. První požadavek
-po delší pauze zaplatí ~1–2 s studený start. Pro osobní nástroj se to vejde do
-Fly free tieru. Když chcete mít API vždy nahřáté, dejte
-`min_machines_running = 1` (pak se ale platí nepřetržitě).
+1. **Neporušenost textu** — každé slovo je stále na svém původním účaří. Slova
+   se smějí _posunout_ na řádku, kde se odpověď zúžila; slovo, které zmizí,
+   změní se nebo se přesune na jiný řádek, je chyba. Náhrady u doplňovacích úloh
+   se rozpoznávají zvlášť (jedno `______` na jedno odstraněné slovo, na stejném
+   účaří) a za rozdíl se nepovažují.
+2. **Zbylé tučné písmo** — na žádném řádku s možností nezůstal tučný text.
+3. **Zbylé rámečky** — nezůstal žádný rámeček odpovědi.
+4. **Rozdíl vykreslených pixelů** — vykreslí obě PDF ve 2× zvětšení a vypíše,
+   které oblasti se skutečně změnily, včetně nalezeného textu. Každá oblast by
+   měla odpovídat odpovědi, kterou znáte z běhu nanečisto.
+5. **Počet stran a obrázků** — beze změny.
 
 ---
 
-## Napojení na Astro web (Netlify)
+## Podporované typy úloh
 
-### 1. Adresa API
+Skript rozpoznává tři způsoby, jimiž Scio vyznačuje správnou odpověď. Tyto se vyskytují v SCIO OSP a SCIO AJ, jiné jsem netestovat.
 
-Adresa API není tajná a web je statický, takže je natvrdo v `src/config.ts`
-portfolia — na Netlify se tím pádem nemusí nic nastavovat:
+### 1. Tučný text odpovědi — `bold=`
 
-```ts
-export const API_URL =
-  import.meta.env.PUBLIC_API_URL ?? 'https://personal-tools-api.fly.dev';
-```
-
-Když si pustíte API lokálně, přebijte to v `.env` Astro projektu. Prefix
-`PUBLIC_` je nutný, aby se proměnná dostala do kódu běžícího v prohlížeči:
+Standardní případ výběru z možností. `(A)`–`(J)`
 
 ```
-PUBLIC_API_URL=http://127.0.0.1:8000
+(A) přijatelná
+(B) vysoká
+(C) náležitá      <- tučně: toto je odpověď
+(D) místná
 ```
 
-### 2. Komponenta, která nahraje PDF a nabídne stažení
+Script pokrývá i speciální variantu zadání:
 
-Klientský skript na Astro stránce:
+- **Dvě sady možností v jedné úloze.** Některé úlohy kladou ke společnému zadání
+  dvě otázky a mají dvě sady možností, každou s vlastní odpovědí. Script je
+  detekuje obě a obě odpovědi odtuční. Kde se sady dělí, se **nepozná podle
+  písmen** — testy 2025/2026 mají `(A)`–`(D)` a `(E)`–`(H)`, synonymum /
+  antonymum z roku 2019 má `(A)`–`(E)` a `(F)`–`(J)`. Script se proto řídí
+  sazbou: druhá sada má vlastní nadpis (`antonymum`), takže od předchozí
+  možnosti odskočí o víc než dvojnásobek běžné rozteče řádků.
 
-```js
-const API = import.meta.env.PUBLIC_API_URL;
+### 2. Orámovaná odpověď — `frame=`
 
-async function stripAnswers(file, total) {
-  const fd = new FormData();
-  fd.append("file", file);
-  if (total) fd.append("total", String(total));
+Používá se tam, kde je možností vzorec nebo graf.
 
-  const res = await fetch(`${API}/api/scio/strip`, { method: "POST", body: fd });
-  if (!res.ok) {
-    const { detail } = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(detail);            // hlášky z API jsou česky
-  }
-
-  const { report, filename, pdf_base64 } = await res.json();
-
-  // base64 -> Blob -> stažení
-  const bytes = Uint8Array.from(atob(pdf_base64), (c) => c.charCodeAt(0));
-  const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
-  const a = Object.assign(document.createElement("a"), { href: url, download: filename });
-  a.click();
-  URL.revokeObjectURL(url);
-
-  return report;   // obsahuje i klíč správných odpovědí — zobrazte ho uživateli
-}
+```
+┌──────────────────────────────────┐
+│ (A)  d = 2 · (v/2)²              │   <- rámeček označuje odpověď
+└──────────────────────────────────┘
 ```
 
-Dobré UI ukáže z reportu aspoň:
+### 3. Doplňování slovních tvarů
 
-- kolik odpovědí se našlo (`total_found`) a kolik úloh pokrylo
-  (`exercises_covered` / `expected_total`),
-- varování, když `missing` není prázdné — **to je jediná kontrola, která odhalí
-  přehlédnutou odpověď**, a proto se vyplatí nechat uživatele zadat počet otázek,
-- klíč správných odpovědí z `marks` (`exercise` → `label`), protože po stažení
-  už ho nikde jinde nezíská.
+Žádné možnosti. Odpovědí je tučné slovo stojící tam, kam patří vynechávka,
+uvozené velkými písmeny v závorce:
 
-### 3. Volat přímo z prohlížeče, ne přes Netlify funkci
+> After days of worrying about the exam results, she felt immense **relief**
+> when she saw she had passed with flying colours. (RELIEVE)
 
-Netlify Functions mají limit 6 MB na request a 10 s na běh; scio testy jsou
-1–2 MB a zpracování trvá pod sekundu, takže by to většinou prošlo, ale nemá to
-smysl — jen by se PDF přenášelo dvakrát. Volejte Fly přímo z prohlížeče a
-spolehněte se na CORS.
+Slovo se nahradí podtržítky:
+
+> After days of worrying about the exam results, she felt immense `______`
+> when she saw she had passed with flying colours. (RELIEVE)
 
 ---
 
-## Struktura repozitáře
+## Jak vypadá výsledek
+
+Ukázkové testy:
 
 ```
-app/
-  main.py              FastAPI app, CORS, /health
-  config.py            nastavení z env proměnných
-  routers/scio.py      validace uploadu a tvary odpovědí
-  services/scio.py     řídí skripty nad byty místo souborů
-  scio/                VENDOROVANÁ kopie skriptů z fix-scio
-tests/test_scio.py
-Dockerfile
-fly.toml
+OSP_NSZ_2025_2026_T5_A.pdf   20 stran, 66 otázek   bold=66 frame=4 gap=0
+AJ_březen2026.pdf            12 stran, 60 otázek   bold=52 frame=0 gap=8
+OSP březen I 2019 A.pdf      18 stran, 66 otázek   bold=67 frame=2 gap=0
 ```
 
-### Aktualizace skriptů z fix-scio
+---
 
-`app/scio/strip_answers.py` a `app/scio/verify_answers_cli.py` jsou kopie
-z `D:\1 Projects\fix-scio`. Jediná místní úprava je v `strip_answers.py`:
-přepsání `sys.stdout` je schované za `if __name__ == "__main__"`, protože
-dlouho běžící server si nemůže nechat přepsat stdout.
+## Přidání nového typu úlohy
 
-Když ve fix-scio něco opravíte, zkopírujte soubor sem, vraťte tu jednu úpravu
-a pusťte testy. Veškerá logika navíc je v `app/services/scio.py`, aby se
-vendorované soubory daly aktualizovat prostým diffem.
+Záchranná síť je kontrola pokrytí. Pokud nový test hlásí
+`missing: [53, 54, ...]`, nesou tyto úlohy vyznačení, které skript zatím nezná.
+Užitečné vstupní body:
 
-### Přidání dalšího nástroje
+| co měníte                                | kde                            |
+| ---------------------------------------- | ------------------------------ |
+| která označení se počítají jako možnosti | `LABEL`                        |
+| kde se úloha dělí na dvě sady možností   | `option_sets()`                |
+| jak je ohraničen text možnosti           | `options()`                    |
+| který tučný řez se na co odtučňuje       | `UNBOLD` / `bold_map()`        |
+| co se považuje za rámeček odpovědi       | `frames()` / `answer_frames()` |
+| nápověda a vynechávka u doplňování       | `CUE`, `GAP`, `gap_bytes()`    |
+| řízení jedné stránky                     | `process_page()`               |
 
-Nový router v `app/routers/`, nový modul v `app/services/`, zaregistrovat
-v `app/main.py`. CORS, limity i health check jsou už globální.
+Dvě věci, které je dobré vědět před úpravami:
+
+- **Názvy fontových zdrojů nejsou napříč stránkami stabilní.** Tentýž řez je na
+  jedné stránce `/TT8` a na jiné `/C2_3` — jen v testu OSP je 13 různých
+  rozložení. Řezy se proto dohledávají pro každou stránku zvlášť podle BaseFont
+  _a_ Subtype, takže WinAnsi se mapuje na WinAnsi a Identity-H na Identity-H.
+  Tučná a běžná podmnožina písma mají na všech kontrolovaných stránkách shodné
+  CID, takže výměna fontu nikdy nevyžaduje překódování bajtů.
+- **Nejtěžší je oprava mezer.** Posuny `TD`/`Td` jsou počítány od počátku
+  k počátku a nezávisejí na vykreslené šířce glyfů, takže zúžení úseku otevře
+  mezeru, pokud ji nepohltí _následující_ polohovací operátor. Vyskytují se tři
+  idiomy: relativní `Td` na stejném řádku (pohltí ji), `Tm` uprostřed řádku,
+  který znovu absolutně ukotví x (je nutné ho posunout, jinak text skočí zpět na
+  pozici odpovídající tučnému písmu), a `Td` na konci řádku (vrátí nasčítaný
+  posun, aby další řádky zůstaly na místě). Některé úseky nemají polohovací
+  operátor vůbec a navazují na pero, takže ten následující může dlužit změny
+  hned několika úseků. Po posledním úseku odpovědi se už nepohlcuje nic — právě
+  díky tomu se text mimo odpovědi nehne.
+
+- **Zalomení řádku se nemusí hledat hned za úsekem.** `options()` zahazuje
+  úseky, které obsahují jen mezeru — a mezera na konci řádku je přesně takový
+  úsek, takže `Td` s jejím zalomením leží až za ním. Když se posun nevrátí
+  právě tam, odskočí celý další řádek odpovědi (`legislativně` / `upraveny.`
+  na straně 6 testu z roku 2019).
+
+- **Účaří se počítá z textové matice, ne z vykresleného textu.** Kromě
+  `Tm`/`Td`/`TD` ho posouvá i `T*` (a `'` / `"`), který se řídí proklikem z `TL`
+  nebo z posledního `TD`. Když se `T*` přehlédne, čtou se od první jeho výskytu
+  všechna účaří o řádek výš, ukotvení `Tm` uprostřed řádku pak vypadá jako nový
+  řádek a oprava mezer ho nechá být — v odpovědi zůstane díra před znakem, který
+  se sází z jiného fontu (`ě`, `č`, `ů`).
 
 ---
 
 ## Omezení
 
-Dědí se z původních skriptů:
-
-- Odpovědi se poznávají podle **vyznačení**, ne čtením testu. PDF bez tučného
-  písma, bez rámečků a bez tučného doplňovaného slova skript nevyřeší.
-- Rozpoznané jsou tři způsoby vyznačení (tučně / rámeček / doplňování slovního
-  tvaru), testované na SCIO OSP a SCIO AJ. Jiný formát skončí buď na 422, nebo
-  na neprázdném `missing`.
-- Bez `total` se kontrola pokrytí přeskočí a API nedokáže ohlásit přehlédnutou
-  odpověď.
+- Odpovědi se poznávají podle toho, jak jsou _vyznačené_, ne čtením testu.
+  Dokument bez tučného písma, bez rámečku a bez tučného doplňovaného slova
+  skript neřeší.
+- Získaný klíč správných odpovědí se nikam neukládá. Vezměte si ho z reportu
+  běhu nanečisto ještě před zápisem — ve výstupu už není.
+- `--total` nemá definovanou výchozí hodnotu a při vynechání se kontrola přeskočí,
+  takže běh bez něj nedokáže ohlásit přehlédnutou odpověď. Pro každý test ho musíte nastavit ručně podle počtu otázek.

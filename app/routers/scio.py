@@ -1,4 +1,4 @@
-"""Endpoints wrapping the fix-scio stripper.
+"""Endpoints wrapping the scio answer stripper.
 
 Two ways to get the result out, because the Astro frontend wants both the
 report (which doubles as the answer key — it is not recoverable from the output
