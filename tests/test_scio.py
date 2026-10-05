@@ -280,3 +280,89 @@ def test_tm_reanchors_and_clears_the_drift():
            Op("Tj", b"b")]
     pos = positions(ops)
     assert pos[2][1] == pytest.approx(pos[4][1]), "same baseline, not a new line"
+
+
+# ------------------------------------- annotated headings, several answers
+# "OSP 2021 duben - test B" p7 ex 22 breaks two assumptions at once: the
+# exercise number shares its run with a note the committee added, and the same
+# note says two options are correct and both are marked. Miss the first and the
+# options land under ex 21, which then looks like three contradictory answers;
+# miss the second and both of ex 22's answers stay bold.
+
+from app.scio.strip_answers import EXHEAD, EXNUM
+from app.services.scio import Mark, _answer_key
+
+
+def test_exhead_reads_the_number_off_an_annotated_heading():
+    m = EXHEAD.match("22. Na základě doporučení NOK uznány dvě správné")
+    assert m is not None and m.group(1) == "22"
+    assert EXHEAD.match("7. ").group(1) == "7"
+    assert EXHEAD.match("22.").group(1) == "22"
+
+
+def test_exhead_still_needs_the_number_first():
+    assert EXHEAD.match("koncem 18. století") is None
+    assert EXHEAD.match("(A)") is None
+    assert EXHEAD.match("123. ") is None
+
+
+def test_exnum_stays_strict_so_it_cannot_cut_an_option_body_short():
+    # EXNUM ends an option body; an ordinal inside an answer must not.
+    assert EXNUM.match("22. Na základě doporučení NOK") is None
+    assert EXNUM.match("22. ") is not None
+
+
+def test_two_accepted_answers_in_one_set_are_not_a_conflict():
+    marks = [Mark(page=7, kind="bold", exercise="22", label="(A)",
+                  text="žádné", option_set=0),
+             Mark(page=7, kind="bold", exercise="22", label="(C)",
+                  text="jen II", option_set=0)]
+    covered, conflicts = _answer_key(marks)
+    assert (covered, conflicts) == (1, [])
+
+
+def test_a_bold_and_a_framed_answer_on_different_options_still_conflict():
+    marks = [Mark(page=7, kind="bold", exercise="22", label="(A)",
+                  text="žádné", option_set=0),
+             Mark(page=7, kind="frame", exercise="22", label="(C)",
+                  text="", option_set=0)]
+    assert _answer_key(marks)[1] == ["ex 22: ['p7:(A):bold', 'p7:(C):frame']"]
+
+
+# ------------------------------------------------------- split exercise headings
+# "OSP květen I 2019 B" sets every heading as three bold runs - "1", ".", " " -
+# so no single run reads "1." and every option fell under exercise None, where
+# the bold answers of several exercises looked like one contradictory set.
+
+from app.scio.strip_answers import heading_at
+
+B2R = {"/B": "/R"}
+
+
+def _runs(*parts):
+    """(text, font, y) -> runs and positions in the shape process_page uses."""
+    runs = [(i, f, t, 0.0, 0.0) for i, (t, f, _) in enumerate(parts)]
+    pos = {i: (30.0 + 5 * i, y) for i, (_, _, y) in enumerate(parts)}
+    return runs, pos
+
+
+def test_heading_assembled_from_split_runs():
+    runs, pos = _runs(("1", "/B", 700), (".", "/B", 700), (" ", "/B", 700))
+    assert heading_at(runs, pos, B2R, 0) == "1"
+
+
+def test_heading_in_one_run_still_found():
+    runs, pos = _runs(("22. Na základě doporučení NOK", "/B", 700))
+    assert heading_at(runs, pos, B2R, 0) == "22"
+
+
+def test_heading_needs_bold_and_one_baseline():
+    runs, pos = _runs(("1", "/R", 700), (".", "/R", 700))
+    assert heading_at(runs, pos, B2R, 0) is None
+    runs, pos = _runs(("1", "/B", 700), (".", "/B", 688))
+    assert heading_at(runs, pos, B2R, 0) is None
+
+
+def test_bold_label_is_not_a_heading():
+    runs, pos = _runs(("(A)", "/B", 700), ("1.", "/B", 700))
+    assert heading_at(runs, pos, B2R, 0) is None

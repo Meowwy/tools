@@ -74,12 +74,18 @@ def _answer_key(marks: list[Mark]) -> tuple[int, list[str]]:
         if len(hits) < 2:
             continue
         labels = {h.split(":")[1] for h in hits}
+        kinds = {h.split(":")[2] for h in hits}
         sets = {m.option_set for m in marks
                 if m.exercise == ex and m.option_set is not None}
         if len(labels) == 1:
             continue                      # double-marked (bold AND framed)
         if len(sets) == len(hits):
             continue                      # two option sets, one answer each
+        if kinds == {"bold"} and len(sets) == 1:
+            continue                      # one set, several accepted answers:
+                                          # the committee marked them all, and
+                                          # the stripper only reports that when
+                                          # some sibling stayed plain
         conflicts.append(f"ex {ex}: {hits}")
     return len(seen), conflicts
 

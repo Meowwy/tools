@@ -148,6 +148,24 @@ Script pokrývá i speciální variantu zadání:
   antonymum z roku 2019 má `(A)`–`(E)` a `(F)`–`(J)`. Script se proto řídí
   sazbou: druhá sada má vlastní nadpis (`antonymum`), takže od předchozí
   možnosti odskočí o víc než dvojnásobek běžné rozteče řádků.
+- **Více uznaných odpovědí v jedné sadě.** Někdy komise dodatečně uzná dvě
+  odpovědi a vyznačí obě — nadpis úlohy to pak říká přímo (`22. Na základě
+  doporučení NOK uznány dvě správné odpovědi`). Script odtuční všechny
+  vyznačené možnosti a v souhrnu je uvede jako `2 accepted answers`, ne jako
+  konflikt. Podmínkou je, že aspoň jedna možnost v sadě zůstala netučná —
+  tučnost se posuzuje porovnáním se sourozenci, takže sada, kde je tučné
+  úplně všechno, neříká nic a přeskočí se.
+- **Číslo úlohy sdílené s poznámkou.** Běžně stojí číslo v samostatném tučném
+  úseku (`21. `), ale u takto okomentované úlohy je ve stejném úseku i text
+  poznámky. Hlavičky se proto hledají podle začátku úseku (`EXHEAD`), ne podle
+  celého. Kdyby se to minulo, spadnou možnosti pod předchozí úlohu a ta pak
+  vypadá jako úloha s protichůdnými odpověďmi.
+- **Číslo úlohy rozdělené do více úseků.** V některých testech (např. OSP
+  květen 2019) je hlavička `1. ` uložená jako tři samostatné tučné úseky —
+  `1`, `.` a mezera. Hlavička se proto skládá z tučných úseků na stejném řádku
+  (`heading_at`), podobně jako písmeno možnosti `(C`+`)`. Úseky uvnitř textu
+  možnosti se za hlavičku nepovažují, takže tučné „12. května“ v odpovědi
+  úlohu nepřečísluje.
 
 ### 2. Orámovaná odpověď — `frame=`
 
@@ -196,6 +214,7 @@ Užitečné vstupní body:
 | ---------------------------------------- | ------------------------------ |
 | která označení se počítají jako možnosti | `LABEL`                        |
 | kde se úloha dělí na dvě sady možností   | `option_sets()`                |
+| jak se pozná hlavička úlohy              | `heading_at`, `EXHEAD` / `EXNUM` |
 | jak je ohraničen text možnosti           | `options()`                    |
 | který tučný řez se na co odtučňuje       | `UNBOLD` / `bold_map()`        |
 | co se považuje za rámeček odpovědi       | `frames()` / `answer_frames()` |

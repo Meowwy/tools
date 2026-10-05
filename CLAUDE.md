@@ -74,6 +74,15 @@ ignorant of the API:
   `AJ_březen2026.pdf` → `bold=52 frame=0 gap=8`, 60/60;
   `OSP březen I 2019 A.pdf` → `bold=67 frame=2 gap=0`, 66/66. All five checks in
   `verify_answers_cli.py` pass cleanly on each.
+- A fifth sample, `OSP 2021 duben - test B.pdf`, is *already stripped* output
+  kept as a regression anchor for p7 ex 21/22 (an annotated exercise heading and
+  two accepted answers in one set). Re-running the stripper on it must report
+  exactly `bold=3`, and `verify_answers_cli.py` must find 0 leftover bold on
+  option lines — a non-zero count anywhere else means a real answer was missed.
+- `OSP květen I 2019 B xxx.pdf` is likewise partially stripped output. Its
+  headings are split into bold runs `"1"`, `"."`, `" "`; re-running must report
+  `bold=28` across pages 2-18 with every mark attributed to a numbered exercise
+  (no `ex None`) and 0 leftover bold on option lines.
 - Docs: `README.md` is the user-facing guide to the stripper, `DOCUMENTATION.md`
   describes the HTTP service and the deployment.
 

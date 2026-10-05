@@ -8,7 +8,9 @@ Two marking styles are used in this document:
      the label itself is never evidence; only the text after it counts.)
      Some exercises ask two questions about one stem and carry two sets of
      options, each with its own answer - "(A)".."(D)" and "(E)".."(H)" in the
-     2026 tests, "(A)".."(E)" and "(F)".."(J)" in the 2019 ones.
+     2026 tests, "(A)".."(E)" and "(F)".."(J)" in the 2019 ones. One set can
+     also carry more than one answer, where the committee accepted two options
+     after the fact and marked them both.
   2. FRAME - a thin black rectangle drawn around one whole option. Used where
      the option is a formula or a chart, which cannot be bolded. It is painted
      as 8 filled `re`/`f` rects (corners + edges), Word table-border style.
@@ -66,6 +68,13 @@ OUT = "OSP_NSZ_2025_2026_T5_A_bezOdpovedi.pdf"
 # antonym pages run (A)-(E) for one question and (F)-(J) for the next.
 LABEL = re.compile(r"\([A-J]\)")
 EXNUM = re.compile(r"^\s*\d{1,2}\.\s*$")
+# The number usually stands alone in its own bold run, which is what EXNUM
+# matches, but a question the committee annotated carries the note in the same
+# run: "22. Na základě doporučení NOK uznány dvě správné odpovědi". So a bold
+# run that merely STARTS with the number heads an exercise too. Only the
+# heading map uses this; EXNUM stays strict where it ends an option body, so a
+# date or an ordinal inside an answer cannot cut the body short.
+EXHEAD = re.compile(r"^\s*(\d{1,2})\.(\s|$)")
 # Word-formation exercises have no options at all: the answer is a bold word
 # standing where the gap belongs, cued by a capitalised prompt in brackets
 # ("... she felt immense **relief** ... (RELIEVE)"). Unbolding would leave the
@@ -252,6 +261,24 @@ def label_at(runs, pos, k):
     return None, k
 
 
+def heading_at(runs, pos, b2r, k):
+    """The exercise number whose bold heading begins at run k, or None.
+    Like a label, a heading can arrive in pieces - "1", ".", " " as three runs
+    in the 2019 tests - so it is assembled from the bold runs that follow on
+    the same baseline before EXHEAD is asked."""
+    t, y = "", pos[runs[k][0]][1]
+    for j in range(k, min(k + 3, len(runs))):
+        if runs[j][1] not in b2r or abs(pos[runs[j][0]][1] - y) > 0.5:
+            break
+        t += runs[j][2]
+        m = EXHEAD.match(t.lstrip())
+        if m:
+            return m.group(1)
+        if not re.fullmatch(r"\s*\d{0,2}\.?", t):
+            break
+    return None
+
+
 def options(ops, runs, pos):
     """Each option as (label, [segments]); a segment is a run list sharing one
     TD chain. The body is bounded geometrically: it never rises above the
@@ -384,25 +411,28 @@ def process_page(page, fpage, log):
     runs = collect_runs(ops, fi)
     pos = positions(ops)
 
+    opts_list = options(ops, runs, pos)
+
     # exercise number in effect at each op index, for reporting
     exnum, marks = {}, []
+    in_body = {r[0] for _, body in opts_list for r in body}
     cur_ex = None
-    for i, f, t, _, _ in runs:
-        if EXNUM.match(t.strip()) and f in b2r:
-            cur_ex = t.strip().rstrip(".")
+    for k, (i, f, t, _, _) in enumerate(runs):
+        m = heading_at(runs, pos, b2r, k) if i not in in_body else None
+        if m:
+            cur_ex = m
         exnum[i] = cur_ex
 
     wrap, retd, retm, drop, subst = {}, {}, {}, set(), {}
 
-    # Group the options by exercise. The answer is the one option whose body
-    # carries bold text while its siblings do not - a comparative test, because
+    # Group the options by exercise. An answer is an option whose body carries
+    # bold text while at least one sibling does not - a comparative test, because
     # a formula option may have only a stray bold comma amid italic/Symbol math
     # (ex. 59), so "every run is bold" would miss it.
     # An exercise may carry two option sets - one per question - so the
     # comparative test runs per set, not per exercise, or the two bold answers
     # would look like a contradiction. Where the sets part is a layout question,
     # not a question about the letters; see option_sets().
-    opts_list = options(ops, runs, pos)
     per_ex = {}
     for lbl, body in opts_list:
         per_ex.setdefault(exnum.get(body[0][0]), []).append((lbl, body))
@@ -413,97 +443,107 @@ def process_page(page, fpage, log):
 
     for (ex, sid), items in groups.items():
         hot = [it for it in items if any(r[1] in b2r for r in it[1])]
-        if len(hot) != 1:
-            if len(hot) > 1:
-                log.append(f"    ?? ex {ex}: {len(hot)} options carry bold "
-                           f"({[h[0] for h in hot]}) - skipped")
+        # Bold is comparative, so some sibling has to be plain: a set where
+        # every option is bold says nothing about which one is the answer.
+        # Several bold options among plain ones are no contradiction though -
+        # the test committee sometimes accepts more than one answer and marks
+        # them all ("22. Na základě doporučení NOK uznány dvě správné
+        # odpovědi"), and every one of them has to go.
+        if not hot or len(hot) == len(items) > 1:
+            if hot:
+                log.append(f"    ?? ex {ex}: all {len(hot)} options carry "
+                           f"bold - skipped")
             continue
-        lbl, body = hot[0]
-        text = "".join(r[2] for r in body).strip()
-        marks.append(("bold", ex, lbl, text, sid))
-        log.append(f"    bold  ex {str(ex):>3}  {lbl} {text[:60]!r}")
+        if len(hot) > 1:
+            log.append(f"    ** ex {ex}: {len(hot)} options marked "
+                       f"({[h[0] for h in hot]}) - all of them are answers")
 
-        # Walk the option's runs in order carrying two accumulators:
-        #   pending - width changes not yet absorbed by a positioning operator.
-        #             Some runs have no Td of their own and simply continue from
-        #             the pen, so the next Td owes several runs' changes at once.
-        #   off     - how far the LINE matrix has drifted from the original.
-        # Positioning operators are then repaired by kind:
-        #   Td tx 0    relative: absorb `pending`
-        #   Tm .. x y  absolute: if it re-anchors the SAME baseline mid-line
-        #              (this producer does that) slide it, or it snaps back to
-        #              the bold position and opens a gap
-        #   Td tx ty   line return: hand `off` back so the next line stays put
-        # After the option's last run nothing is absorbed - only `off` is
-        # returned - so text that is not part of the answer never moves.
-        off = pending = 0.0
-        for n, (i, f, t, tc, tw) in enumerate(body):
-            last = n == len(body) - 1
-            if f in b2r:
-                o = ops[i]
-                nm = str(o.operator)
-                new_f = b2r[f]
-                pending += (advance(o.operands, nm, new_f, W, fi, tc, tw)
-                            - advance(o.operands, nm, f, W, fi, tc, tw))
-                size = 1
-                for x in range(i, -1, -1):
-                    if str(ops[x].operator) == "Tf":
-                        size = ops[x].operands[1]
-                        break
-                wrap[i] = (new_f, size, f)
-            take = 0.0 if last else pending
-            end = body[n + 1][0] if not last else len(ops)
-            stop = end
-            for x in range(i + 1, end):
-                nm = str(ops[x].operator)
-                if nm in ("TD", "Td"):
-                    tx, ty = float(ops[x].operands[0]), float(ops[x].operands[1])
-                    if abs(ty) > 1e-9:                  # line return
-                        retd[x] = retd.get(x, tx) - off
-                        off = 0.0
-                    elif last:                          # same line, past the
-                        retd[x] = retd.get(x, tx) - off  # answer: give it all
-                        off = 0.0                        # back, absorb nothing
-                    else:                               # same line, absorb
-                        retd[x] = retd.get(x, tx) + take
-                        off += take
-                    pending = 0.0
-                    stop = x
-                    break
-                if nm == "Tm":
-                    a, e, fy = (float(ops[x].operands[0]), float(ops[x].operands[4]),
-                                float(ops[x].operands[5]))
-                    if abs(fy - pos[i][1]) < 0.5 and not last:
-                        retm[x] = retm.get(x, e) + (off + take) * a
-                        off += take
-                    else:
-                        off = 0.0
-                    pending = 0.0
-                    stop = x
-                    break
-                if nm in ("BT", "ET"):
-                    off = pending = 0.0
-                    stop = x
-                    break
+        for lbl, body in hot:
+            text = "".join(r[2] for r in body).strip()
+            marks.append(("bold", ex, lbl, text, sid))
+            log.append(f"    bold  ex {str(ex):>3}  {lbl} {text[:60]!r}")
 
-            # The scan above stops at the operator that absorbs `pending`. If
-            # the line return is a LATER operator in the same window it still
-            # has to hand `off` back, or the option's next line keeps the whole
-            # narrowing of this one. It hides there whenever a run sits between
-            # the two: `options()` drops whitespace-only runs, and the space
-            # that ends a line is exactly that, so its line return is invisible
-            # to the scan above. A same-line move in between is already
-            # relative to a corrected line matrix and is left alone.
-            for x in range(stop + 1, end) if off else ():
-                nm = str(ops[x].operator)
-                if nm in ("TD", "Td"):
-                    tx, ty = float(ops[x].operands[0]), float(ops[x].operands[1])
-                    if abs(ty) > 1e-9:
-                        retd[x] = retd.get(x, tx) - off
-                        off = 0.0
+            # Walk the option's runs in order carrying two accumulators:
+            #   pending - width changes not yet absorbed by a positioning operator.
+            #             Some runs have no Td of their own and simply continue from
+            #             the pen, so the next Td owes several runs' changes at once.
+            #   off     - how far the LINE matrix has drifted from the original.
+            # Positioning operators are then repaired by kind:
+            #   Td tx 0    relative: absorb `pending`
+            #   Tm .. x y  absolute: if it re-anchors the SAME baseline mid-line
+            #              (this producer does that) slide it, or it snaps back to
+            #              the bold position and opens a gap
+            #   Td tx ty   line return: hand `off` back so the next line stays put
+            # After the option's last run nothing is absorbed - only `off` is
+            # returned - so text that is not part of the answer never moves.
+            off = pending = 0.0
+            for n, (i, f, t, tc, tw) in enumerate(body):
+                last = n == len(body) - 1
+                if f in b2r:
+                    o = ops[i]
+                    nm = str(o.operator)
+                    new_f = b2r[f]
+                    pending += (advance(o.operands, nm, new_f, W, fi, tc, tw)
+                                - advance(o.operands, nm, f, W, fi, tc, tw))
+                    size = 1
+                    for x in range(i, -1, -1):
+                        if str(ops[x].operator) == "Tf":
+                            size = ops[x].operands[1]
+                            break
+                    wrap[i] = (new_f, size, f)
+                take = 0.0 if last else pending
+                end = body[n + 1][0] if not last else len(ops)
+                stop = end
+                for x in range(i + 1, end):
+                    nm = str(ops[x].operator)
+                    if nm in ("TD", "Td"):
+                        tx, ty = float(ops[x].operands[0]), float(ops[x].operands[1])
+                        if abs(ty) > 1e-9:                  # line return
+                            retd[x] = retd.get(x, tx) - off
+                            off = 0.0
+                        elif last:                          # same line, past the
+                            retd[x] = retd.get(x, tx) - off  # answer: give it all
+                            off = 0.0                        # back, absorb nothing
+                        else:                               # same line, absorb
+                            retd[x] = retd.get(x, tx) + take
+                            off += take
+                        pending = 0.0
+                        stop = x
                         break
-                elif nm in ("Tm", "BT", "ET"):
-                    break
+                    if nm == "Tm":
+                        a, e, fy = (float(ops[x].operands[0]), float(ops[x].operands[4]),
+                                    float(ops[x].operands[5]))
+                        if abs(fy - pos[i][1]) < 0.5 and not last:
+                            retm[x] = retm.get(x, e) + (off + take) * a
+                            off += take
+                        else:
+                            off = 0.0
+                        pending = 0.0
+                        stop = x
+                        break
+                    if nm in ("BT", "ET"):
+                        off = pending = 0.0
+                        stop = x
+                        break
+
+                # The scan above stops at the operator that absorbs `pending`. If
+                # the line return is a LATER operator in the same window it still
+                # has to hand `off` back, or the option's next line keeps the whole
+                # narrowing of this one. It hides there whenever a run sits between
+                # the two: `options()` drops whitespace-only runs, and the space
+                # that ends a line is exactly that, so its line return is invisible
+                # to the scan above. A same-line move in between is already
+                # relative to a corrected line matrix and is left alone.
+                for x in range(stop + 1, end) if off else ():
+                    nm = str(ops[x].operator)
+                    if nm in ("TD", "Td"):
+                        tx, ty = float(ops[x].operands[0]), float(ops[x].operands[1])
+                        if abs(ty) > 1e-9:
+                            retd[x] = retd.get(x, tx) - off
+                            off = 0.0
+                            break
+                    elif nm in ("Tm", "BT", "ET"):
+                        break
 
     # Word-formation gap-fill: no options anywhere in the exercise, and a
     # capitalised prompt like "(RELIEVE)" in its text. The bold word is swapped
@@ -657,11 +697,14 @@ if __name__ == "__main__":
     for k, v in seen.items():
         if len(v) > 1:
             labels = {x.split(":")[1] for x, _ in v}
+            kinds = {x.split(":")[2] for x, _ in v}
             sets = {sid for _, sid in v if sid is not None}
             if len(labels) == 1:
                 kind = "double-marked, consistent"      # bold AND framed
             elif len(sets) == len(v):
                 kind = "two option sets"                # one answer per question
+            elif kinds == {"bold"} and len(sets) == 1:
+                kind = f"{len(v)} accepted answers"     # committee marked both
             else:
                 kind = "CONFLICT"
             print(f"  ex {k}: {[x for x, _ in v]}  -> {kind}")
