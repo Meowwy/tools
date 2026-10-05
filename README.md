@@ -166,6 +166,18 @@ Script pokrývá i speciální variantu zadání:
   (`heading_at`), podobně jako písmeno možnosti `(C`+`)`. Úseky uvnitř textu
   možnosti se za hlavičku nepovažují, takže tučné „12. května“ v odpovědi
   úlohu nepřečísluje.
+- **Starší testy (2018 a dříve).** Liší se jen technicky, struktura je stejná:
+  - Písmo se jmenuje po windowsovsku (`Times New Roman,Bold` místo
+    `TimesNewRomanPS-BoldMT`); obě jména jsou v tabulce `UNBOLD`.
+  - Každý kousek textu je ve vlastním bloku `BT … ET` a velikost písma je
+    v `Tf 9.96`, ne v matici. Oprava mezer proto počítá šířky včetně
+    velikosti písma a hledá další ukotvení i za koncem bloku — jinak by se
+    za zúženou odpovědí objevila mezera („diplomacie .“).
+  - Vložená podmnožina obyčejného písma nemusí obsahovat písmeno, které je
+    v tučné odpovědi (typicky velké `Ú`). Takové písmeno se přesune do
+    nevloženého obyčejného písma stránky (`respell`), jinak by zmizelo.
+  - Horní index („5 cm²“) je menší a výš než řádek, ale stále patří
+    k možnosti, takže se odtuční i on.
 
 ### 2. Orámovaná odpověď — `frame=`
 

@@ -72,8 +72,11 @@ ignorant of the API:
   `OSP_NSZ_2025_2026_T5_A.pdf` → `bold=66 frame=4 gap=0`, 66/66 exercises;
   `OSP_NSZ_2025_2026_T5_B.pdf` → `bold=65 frame=4 gap=0`, 66/66;
   `AJ_březen2026.pdf` → `bold=52 frame=0 gap=8`, 60/60;
-  `OSP březen I 2019 A.pdf` → `bold=67 frame=2 gap=0`, 66/66. All five checks in
-  `verify_answers_cli.py` pass cleanly on each.
+  `OSP březen I 2019 A.pdf` → `bold=67 frame=2 gap=0`, 66/66;
+  `OSP březen 2018 A.pdf` → `bold=67 frame=2 gap=0`, 66/66 (Windows font names,
+  size in `Tf` not `Tm`, one `BT/ET` per fragment, a regular subset missing
+  `Ú`, superscripts). All five checks in `verify_answers_cli.py` pass cleanly
+  on each.
 - A fifth sample, `OSP 2021 duben - test B.pdf`, is *already stripped* output
   kept as a regression anchor for p7 ex 21/22 (an annotated exercise heading and
   two accepted answers in one set). Re-running the stripper on it must report

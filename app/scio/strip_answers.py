@@ -82,14 +82,21 @@ EXHEAD = re.compile(r"^\s*(\d{1,2})\.(\s|$)")
 GAP = "______"
 CUE = re.compile(r"\([A-Z]{3,}\)")
 BREAK_OPS = {"Tm", "BT", "ET", "T*"}
+# How far a superscript or subscript sits off its line's baseline, at most. A
+# line is ~12 pt below the last, so half of that still tells the two apart.
+RISE = 6.0
 
 
 # --------------------------------------------------------------------- fonts
 # Bold face -> the face it should fall back to. Italic has its own pair: a word
 # the question sets in italic stays italic when it is part of the answer and
 # gets bolded on top, so it must land on Times-Italic, not Times-Regular.
+# Older tests (2018 and before) do not embed Times and name it the Windows way,
+# "Times New Roman,Bold", so those names need pairs of their own.
 UNBOLD = {"TimesNewRomanPS-BoldMT": "TimesNewRomanPSMT",
-          "TimesNewRomanPS-BoldItalicMT": "TimesNewRomanPS-ItalicMT"}
+          "TimesNewRomanPS-BoldItalicMT": "TimesNewRomanPS-ItalicMT",
+          "Times New Roman,Bold": "Times New Roman",
+          "Times New Roman,BoldItalic": "Times New Roman,Italic"}
 
 
 def bold_map(fi):
@@ -104,6 +111,100 @@ def bold_map(fi):
         if reg:
             out[n] = reg
     return out
+
+
+# Advance widths (1/1000 em) of Times New Roman Regular for the WinAnsi letters
+# Czech borrows; see respell().
+TNR_WIDTHS = {"Á": 722, "É": 611, "Í": 333, "Ó": 722, "Ú": 722, "Ý": 722,
+              "á": 444, "é": 444, "í": 278, "ó": 500, "ú": 500, "ý": 500,
+              "Ä": 722, "Ö": 722, "Ü": 722, "ä": 444, "ö": 500, "ü": 500}
+
+
+def spare_face(fi, reg):
+    """A simple, NOT embedded face with the same name as `reg`, or None. The
+    viewer draws such a face from the full system font, so it has every
+    WinAnsi glyph no matter what the document happened to use."""
+    for n, v in fi.items():
+        if v["base"] != fi[reg]["base"] or v["two"]:
+            continue
+        fd = v["obj"].get("/FontDescriptor")
+        if fd is None or not any(k in fd for k in
+                                 ("/FontFile", "/FontFile2", "/FontFile3")):
+            return n
+    return None
+
+
+def respell(o, f, reg, fi, W):
+    """The run `o`, set in bold face `f`, respelled for regular face `reg` as
+    a list of (face, instruction).
+
+    Normally that is just `o` itself in `reg`. But a font subset only carries
+    the glyphs its text used, and in the older tests (2018) the regular subset
+    can lack a letter the bold one has - "Účinnost" in an answer, while no
+    plain text on the page starts with "Ú". Set in `reg` that letter simply
+    vanishes. Such letters move to the page's non-embedded regular face
+    (`spare_face`), whose width table is extended to cover them. Returns None
+    when a letter cannot be placed anywhere; the caller then leaves the run
+    alone rather than print a hole."""
+    if not fi[f]["two"] or not fi[reg]["two"]:
+        return [(reg, o)]
+    have = W[reg]
+    items = (list(o.operands[0]) if str(o.operator) == "TJ"
+             else [o.operands[-1]])
+    codes = {(b[k] << 8) | b[k + 1] for it in items
+             if isinstance(it, pikepdf.String)
+             for b in [bytes(it)] for k in range(0, len(b) - 1, 2)}
+    missing = {c for c in codes if c not in have}
+    if not missing:
+        return [(reg, o)]
+    spare = spare_face(fi, reg)
+    to1 = {}
+    for c in missing:
+        ch = fi[f]["tu"].get(c)
+        if spare is None or ch not in TNR_WIDTHS:
+            return None
+        to1[c] = ch.encode("cp1252")[0]
+    obj = fi[spare]["obj"]
+    fc = int(obj.get("/FirstChar", 0))
+    ws = [float(x) for x in obj.get("/Widths", [])]
+    for c, b1 in to1.items():
+        ws += [0.0] * (b1 - fc + 1 - len(ws))
+        ws[b1 - fc] = TNR_WIDTHS[fi[f]["tu"][c]]
+        W[spare][b1] = ws[b1 - fc]
+    obj.Widths = pikepdf.Array([num(x) for x in ws])
+    obj.LastChar = fc + len(ws) - 1
+
+    pieces, cur, buf, acc = [], reg, [], b""
+
+    def flush_str():
+        nonlocal acc
+        if acc:
+            buf.append(pikepdf.String(acc))
+            acc = b""
+
+    def flush(face):
+        nonlocal buf
+        flush_str()
+        if buf:
+            pieces.append((face, pikepdf.ContentStreamInstruction(
+                [pikepdf.Array(buf)], pikepdf.Operator("TJ"))))
+        buf = []
+
+    for it in items:
+        if not isinstance(it, pikepdf.String):
+            flush_str()
+            buf.append(it)
+            continue
+        b = bytes(it)
+        for k in range(0, len(b) - 1, 2):
+            c = (b[k] << 8) | b[k + 1]
+            face = spare if c in to1 else reg
+            if face != cur:
+                flush(cur)
+                cur = face
+            acc += bytes([to1[c]]) if c in to1 else b[k:k + 2]
+    flush(cur)
+    return pieces
 
 
 def widths_of(f):
@@ -146,8 +247,12 @@ def gap_bytes(fi, name):
             else bytes([code]) * len(GAP))
 
 
-def advance(operands, op, fname, W, fi, tc, tw):
-    """Advance width of a show-text run, in unscaled text-space units."""
+def advance(operands, op, fname, W, fi, tc, tw, size):
+    """Advance width of a show-text run in text-space units, i.e. what a
+    Td or a Tm offset has to move by. Glyph widths and TJ kerns scale with the
+    font size, Tc and Tw do not. Newer tests set every font at size 1 and put
+    the scale in Tm, which hides the difference; the 2018 ones use `Tf 9.96`
+    with a unit Tm, and leaving the size out under-corrects tenfold."""
     two = fi[fname]["two"]
     wt = W[fname]
     total = 0.0
@@ -157,11 +262,11 @@ def advance(operands, op, fname, W, fi, tc, tw):
             cs = ([(b[i] << 8) | b[i + 1] for i in range(0, len(b) - 1, 2)]
                   if two else list(b))
             for c in cs:
-                total += wt.get(c, wt["__default__"]) / 1000.0 + tc
+                total += wt.get(c, wt["__default__"]) / 1000.0 * size + tc
                 if not two and c == 32:
                     total += tw
         else:
-            total -= float(it) / 1000.0
+            total -= float(it) / 1000.0 * size
     return total
 
 
@@ -192,6 +297,14 @@ def collect_runs(ops, fi):
                 t = decode(o.operands[-1], fi[cur])
             runs.append((i, cur, t, tc, tw))
     return runs
+
+
+def size_at(ops, i):
+    """Font size in effect at op i."""
+    for x in range(i, -1, -1):
+        if str(ops[x].operator) == "Tf":
+            return ops[x].operands[1]
+    return 1
 
 
 def between(ops, a, b):
@@ -262,10 +375,12 @@ def label_at(runs, pos, k):
 
 
 def heading_at(runs, pos, b2r, k):
-    """The exercise number whose bold heading begins at run k, or None.
+    """The exercise number whose bold heading begins at run k and the index
+    of the heading's last run, or (None, k).
     Like a label, a heading can arrive in pieces - "1", ".", " " as three runs
     in the 2019 tests - so it is assembled from the bold runs that follow on
-    the same baseline before EXHEAD is asked."""
+    the same baseline before EXHEAD is asked. The caller must skip the runs
+    the heading used, or the tail of "6", "4", "." reads as exercise 4."""
     t, y = "", pos[runs[k][0]][1]
     for j in range(k, min(k + 3, len(runs))):
         if runs[j][1] not in b2r or abs(pos[runs[j][0]][1] - y) > 0.5:
@@ -273,10 +388,10 @@ def heading_at(runs, pos, b2r, k):
         t += runs[j][2]
         m = EXHEAD.match(t.lstrip())
         if m:
-            return m.group(1)
+            return m.group(1), j
         if not re.fullmatch(r"\s*\d{0,2}\.?", t):
             break
-    return None
+    return None, k
 
 
 def options(ops, runs, pos):
@@ -304,7 +419,12 @@ def options(ops, runs, pos):
             if (nxt is not None and nxt != lbl) or EXNUM.match(rt):
                 break
             rx, ry = pos[ri]
-            if ry > ly + 0.5 or ly - ry > 100:
+            # Rising above the label means a new column - except for a
+            # superscript ("5 cm²"), which sits a little higher in a smaller
+            # size and is still part of this option.
+            sup = (0.5 < ry - ly < RISE
+                   and float(size_at(ops, ri)) < float(size_at(ops, i)))
+            if (ry > ly + 0.5 and not sup) or ly - ry > 100:
                 break
             # Answer text is indented past the label; anything starting back at
             # the label margin is a new paragraph. Compare against the label,
@@ -416,11 +536,12 @@ def process_page(page, fpage, log):
     # exercise number in effect at each op index, for reporting
     exnum, marks = {}, []
     in_body = {r[0] for _, body in opts_list for r in body}
-    cur_ex = None
+    cur_ex, skip = None, -1
     for k, (i, f, t, _, _) in enumerate(runs):
-        m = heading_at(runs, pos, b2r, k) if i not in in_body else None
-        if m:
-            cur_ex = m
+        if k > skip and i not in in_body:
+            m, end = heading_at(runs, pos, b2r, k)
+            if m:
+                cur_ex, skip = m, end
         exnum[i] = cur_ex
 
     wrap, retd, retm, drop, subst = {}, {}, {}, set(), {}
@@ -482,20 +603,38 @@ def process_page(page, fpage, log):
                 if f in b2r:
                     o = ops[i]
                     nm = str(o.operator)
-                    new_f = b2r[f]
-                    pending += (advance(o.operands, nm, new_f, W, fi, tc, tw)
-                                - advance(o.operands, nm, f, W, fi, tc, tw))
-                    size = 1
-                    for x in range(i, -1, -1):
-                        if str(ops[x].operator) == "Tf":
-                            size = ops[x].operands[1]
-                            break
-                    wrap[i] = (new_f, size, f)
+                    pieces = respell(o, f, b2r[f], fi, W)
+                    if pieces is None:
+                        log.append(f"    !! ex {ex}: {t.strip()[:30]!r} has a "
+                                   f"letter the regular face lacks - left bold")
+                    else:
+                        sz = float(size_at(ops, i))
+                        pending += (sum(advance(q.operands, str(q.operator), pf,
+                                                W, fi, tc, tw, sz)
+                                        for pf, q in pieces)
+                                    - advance(o.operands, nm, f, W, fi, tc, tw, sz))
+                        wrap[i] = (pieces, size_at(ops, i), f)
                 take = 0.0 if last else pending
                 end = body[n + 1][0] if not last else len(ops)
                 stop = end
+                # Older producers wrap every fragment in its own BT/ET, so the
+                # Tm re-anchoring the next fragment comes after an ET and a BT.
+                # BT only resets the matrices and the absolute Tm sets them
+                # again, so the scan carries on through them - unless a
+                # relative Td follows a BT, which then counts from the page
+                # origin and cannot be repaired.
+                fresh = False
                 for x in range(i + 1, end):
                     nm = str(ops[x].operator)
+                    if nm == "ET":
+                        continue
+                    if nm == "BT":
+                        fresh = True
+                        continue
+                    if nm in ("TD", "Td") and fresh:
+                        off = pending = 0.0
+                        stop = x
+                        break
                     if nm in ("TD", "Td"):
                         tx, ty = float(ops[x].operands[0]), float(ops[x].operands[1])
                         if abs(ty) > 1e-9:                  # line return
@@ -513,16 +652,14 @@ def process_page(page, fpage, log):
                     if nm == "Tm":
                         a, e, fy = (float(ops[x].operands[0]), float(ops[x].operands[4]),
                                     float(ops[x].operands[5]))
-                        if abs(fy - pos[i][1]) < 0.5 and not last:
+                        # RISE, not an exact match: a superscript ("5 cm²") is
+                        # re-anchored a few points up and still on this line.
+                        if abs(fy - pos[i][1]) < RISE and not last:
                             retm[x] = retm.get(x, e) + (off + take) * a
                             off += take
                         else:
                             off = 0.0
                         pending = 0.0
-                        stop = x
-                        break
-                    if nm in ("BT", "ET"):
-                        off = pending = 0.0
                         stop = x
                         break
 
@@ -569,17 +706,16 @@ def process_page(page, fpage, log):
                 continue
             o = ops[i]
             code = (int.from_bytes(gb[:2], "big") if fi[reg]["two"] else gb[0])
-            old_w = advance(o.operands, str(o.operator), f, W, fi, tc, tw)
-            new_w = len(GAP) * (W[reg].get(code, W[reg]["__default__"]) / 1000.0 + tc)
+            size = size_at(ops, i)
+            sz = float(size)
+            old_w = advance(o.operands, str(o.operator), f, W, fi, tc, tw, sz)
+            new_w = len(GAP) * (W[reg].get(code, W[reg]["__default__"]) / 1000.0
+                                * sz + tc)
             # Never tighten: if the blank is the wider of the two, pad nothing
-            # and let the line grow rather than let glyphs collide.
+            # and let the line grow rather than let glyphs collide. `pad` is in
+            # text space; the TJ kern that applies it is in 1/1000 of the size.
             pad = max(0.0, (old_w - new_w) / 2.0)
-            size = 1
-            for x in range(i, -1, -1):
-                if str(ops[x].operator) == "Tf":
-                    size = ops[x].operands[1]
-                    break
-            subst[i] = (reg, size, f, gb, pad)
+            subst[i] = (reg, size, f, gb, pad / sz)
             # With pad > 0 the blank is exactly as wide as the word was and
             # nothing else on the page moves. A word shorter than the blank
             # cannot be padded, so push the rest of that line along and hand
@@ -641,10 +777,11 @@ def process_page(page, fpage, log):
             out.append(pikepdf.ContentStreamInstruction(
                 [pikepdf.Name(old_f), size], pikepdf.Operator("Tf")))
         elif i in wrap:
-            new_f, size, old_f = wrap[i]
-            out.append(pikepdf.ContentStreamInstruction(
-                [pikepdf.Name(new_f), size], pikepdf.Operator("Tf")))
-            out.append(o)
+            pieces, size, old_f = wrap[i]
+            for face, q in pieces:
+                out.append(pikepdf.ContentStreamInstruction(
+                    [pikepdf.Name(face), size], pikepdf.Operator("Tf")))
+                out.append(q)
             out.append(pikepdf.ContentStreamInstruction(
                 [pikepdf.Name(old_f), size], pikepdf.Operator("Tf")))
         else:

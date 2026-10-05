@@ -348,21 +348,100 @@ def _runs(*parts):
 
 def test_heading_assembled_from_split_runs():
     runs, pos = _runs(("1", "/B", 700), (".", "/B", 700), (" ", "/B", 700))
-    assert heading_at(runs, pos, B2R, 0) == "1"
+    assert heading_at(runs, pos, B2R, 0) == ("1", 1)
 
 
 def test_heading_in_one_run_still_found():
     runs, pos = _runs(("22. Na základě doporučení NOK", "/B", 700))
-    assert heading_at(runs, pos, B2R, 0) == "22"
+    assert heading_at(runs, pos, B2R, 0) == ("22", 0)
 
 
 def test_heading_needs_bold_and_one_baseline():
     runs, pos = _runs(("1", "/R", 700), (".", "/R", 700))
-    assert heading_at(runs, pos, B2R, 0) is None
+    assert heading_at(runs, pos, B2R, 0)[0] is None
     runs, pos = _runs(("1", "/B", 700), (".", "/B", 688))
-    assert heading_at(runs, pos, B2R, 0) is None
+    assert heading_at(runs, pos, B2R, 0)[0] is None
 
 
 def test_bold_label_is_not_a_heading():
     runs, pos = _runs(("(A)", "/B", 700), ("1.", "/B", 700))
-    assert heading_at(runs, pos, B2R, 0) is None
+    assert heading_at(runs, pos, B2R, 0)[0] is None
+
+
+def test_two_digit_heading_split_per_digit():
+    # OSP březen 2018 A p18: "6", "4", "." - the heading spans all three runs,
+    # so the caller can skip "4", "." instead of reading them as exercise 4.
+    runs, pos = _runs(("6", "/B", 700), ("4", "/B", 700), (".", "/B", 700))
+    assert heading_at(runs, pos, B2R, 0) == ("64", 2)
+
+
+def test_windows_style_times_names_pair_up():
+    from app.scio.strip_answers import bold_map
+    fi = {"/F5": {"base": "/Times New Roman", "sub": "/Type0"},
+          "/F6": {"base": "/Times New Roman", "sub": "/TrueType"},
+          "/F7": {"base": "/Times New Roman,Bold", "sub": "/Type0"},
+          "/F8": {"base": "/Times New Roman,Bold", "sub": "/TrueType"}}
+    assert bold_map(fi) == {"/F7": "/F5", "/F8": "/F6"}
+
+
+# ------------------------------------------------- older (2018) PDF conventions
+# "OSP březen 2018 A": Windows font names (covered above), font size in Tf
+# rather than Tm, and font subsets in which the regular face lacks a letter
+# the bold one has.
+
+import pikepdf
+from app.scio.strip_answers import advance, respell
+
+
+def _simple(widths):
+    return {"two": False, "tu": {}}, {"__default__": 0.0, **widths}
+
+
+def test_advance_scales_glyphs_and_kerns_with_font_size_but_not_tc():
+    fi, w = _simple({ord("a"): 500.0})
+    fi, W = {"/R": fi}, {"/R": w}
+    run = [pikepdf.Array([pikepdf.String(b"aa"), -100])]
+    # 2 glyphs * 0.5 em * 10 + kern 0.1 em * 10 + Tc 0.2 per glyph
+    assert advance(run, "TJ", "/R", W, fi, 0.2, 0.0, 10.0) == \
+        pytest.approx(10.0 + 1.0 + 0.4)
+
+
+def _two_byte(pdf, tu, widths):
+    df = pdf.make_indirect(pikepdf.Dictionary(
+        W=pikepdf.Array([c for k, v in widths.items() for c in (k, [v])])))
+    return {"two": True, "tu": tu, "base": "/Times New Roman",
+            "obj": pikepdf.Dictionary(Subtype=pikepdf.Name.Type0,
+                                      DescendantFonts=[df])}
+
+
+def test_respell_moves_a_letter_missing_from_the_regular_subset():
+    pdf = pikepdf.new()
+    tu = {0x26: "U", 0xD2: "Ú", 0x51: "n"}
+    fi = {"/B": _two_byte(pdf, tu, {0xD2: 722, 0x51: 556}),
+          "/R": _two_byte(pdf, tu, {0x51: 500}),        # no glyph for 0xD2
+          "/S": {"two": False, "tu": {}, "base": "/Times New Roman",
+                 "obj": pikepdf.Dictionary(Subtype=pikepdf.Name.TrueType,
+                                           FirstChar=32, LastChar=32,
+                                           Widths=[250])}}
+    W = {"/R": {"__default__": 1000.0, 0x51: 500.0},
+         "/S": {"__default__": 0.0, 32: 250.0}}
+    o = pikepdf.ContentStreamInstruction(
+        [pikepdf.Array([pikepdf.String(b"\x00\xd2\x00\x51"), -20])],
+        pikepdf.Operator("TJ"))
+    pieces = respell(o, "/B", "/R", fi, W)
+    assert [(f, [bytes(x) if isinstance(x, pikepdf.String) else int(x)
+                 for x in q.operands[0]]) for f, q in pieces] == \
+        [("/S", [b"\xda"]), ("/R", [b"\x00\x51", -20])]
+    assert W["/S"][0xDA] == 722
+    assert int(fi["/S"]["obj"].LastChar) == 0xDA
+
+
+def test_respell_leaves_a_complete_subset_alone():
+    pdf = pikepdf.new()
+    tu = {0x51: "n"}
+    fi = {"/B": _two_byte(pdf, tu, {0x51: 556}),
+          "/R": _two_byte(pdf, tu, {0x51: 500})}
+    W = {"/R": {"__default__": 1000.0, 0x51: 500.0}}
+    o = pikepdf.ContentStreamInstruction(
+        [pikepdf.Array([pikepdf.String(b"\x00\x51")])], pikepdf.Operator("TJ"))
+    assert respell(o, "/B", "/R", fi, W) == [("/R", o)]
