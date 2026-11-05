@@ -377,11 +377,25 @@ def test_two_digit_heading_split_per_digit():
 
 def test_windows_style_times_names_pair_up():
     from app.scio.strip_answers import bold_map
-    fi = {"/F5": {"base": "/Times New Roman", "sub": "/Type0"},
-          "/F6": {"base": "/Times New Roman", "sub": "/TrueType"},
-          "/F7": {"base": "/Times New Roman,Bold", "sub": "/Type0"},
-          "/F8": {"base": "/Times New Roman,Bold", "sub": "/TrueType"}}
+    fi = {n: {"base": base, "sub": sub, "tu": {}} for n, base, sub in [
+        ("/F5", "/Times New Roman", "/Type0"),
+        ("/F6", "/Times New Roman", "/TrueType"),
+        ("/F7", "/Times New Roman,Bold", "/Type0"),
+        ("/F8", "/Times New Roman,Bold", "/TrueType")]}
     assert bold_map(fi) == {"/F7": "/F5", "/F8": "/F6"}
+
+
+def test_an_editors_second_bold_subset_is_mapped_too():
+    # OSP květen 2026: the producer's /F5 + /F9 and a PDF editor's /FXF1 +
+    # /FXF2, the latter numbering its glyphs differently. Each bold resource
+    # pairs with the regular one whose codes spell the same letters.
+    from app.scio.strip_answers import bold_map
+    fi = {n: {"base": base, "sub": "/Type0", "tu": tu} for n, base, tu in [
+        ("/F5", "/TimesNewRomanPSMT", {0x51: "n", 0x52: "o"}),
+        ("/F9", "/TimesNewRomanPS-BoldMT", {0x51: "n"}),
+        ("/FXF1", "/ABCDEF+TimesNewRomanPSMT", {0x03: "n", 0x04: "o"}),
+        ("/FXF2", "/ABCDEF+TimesNewRomanPS-BoldMT", {0x03: "n"})]}
+    assert bold_map(fi) == {"/F9": "/F5", "/FXF2": "/FXF1"}
 
 
 # ------------------------------------------------- older (2018) PDF conventions
@@ -406,10 +420,13 @@ def test_advance_scales_glyphs_and_kerns_with_font_size_but_not_tc():
         pytest.approx(10.0 + 1.0 + 0.4)
 
 
-def _two_byte(pdf, tu, widths):
+BOLD = "/Times New Roman,Bold"
+
+
+def _two_byte(pdf, tu, widths, base="/Times New Roman"):
     df = pdf.make_indirect(pikepdf.Dictionary(
         W=pikepdf.Array([c for k, v in widths.items() for c in (k, [v])])))
-    return {"two": True, "tu": tu, "base": "/Times New Roman",
+    return {"two": True, "tu": tu, "base": base, "sub": "/Type0",
             "obj": pikepdf.Dictionary(Subtype=pikepdf.Name.Type0,
                                       DescendantFonts=[df])}
 
@@ -417,9 +434,10 @@ def _two_byte(pdf, tu, widths):
 def test_respell_moves_a_letter_missing_from_the_regular_subset():
     pdf = pikepdf.new()
     tu = {0x26: "U", 0xD2: "Ú", 0x51: "n"}
-    fi = {"/B": _two_byte(pdf, tu, {0xD2: 722, 0x51: 556}),
+    fi = {"/B": _two_byte(pdf, tu, {0xD2: 722, 0x51: 556}, BOLD),
           "/R": _two_byte(pdf, tu, {0x51: 500}),        # no glyph for 0xD2
           "/S": {"two": False, "tu": {}, "base": "/Times New Roman",
+                 "sub": "/TrueType",
                  "obj": pikepdf.Dictionary(Subtype=pikepdf.Name.TrueType,
                                            FirstChar=32, LastChar=32,
                                            Widths=[250])}}
@@ -439,9 +457,28 @@ def test_respell_moves_a_letter_missing_from_the_regular_subset():
 def test_respell_leaves_a_complete_subset_alone():
     pdf = pikepdf.new()
     tu = {0x51: "n"}
-    fi = {"/B": _two_byte(pdf, tu, {0x51: 556}),
+    fi = {"/B": _two_byte(pdf, tu, {0x51: 556}, BOLD),
           "/R": _two_byte(pdf, tu, {0x51: 500})}
     W = {"/R": {"__default__": 1000.0, 0x51: 500.0}}
     o = pikepdf.ContentStreamInstruction(
         [pikepdf.Array([pikepdf.String(b"\x00\x51")])], pikepdf.Operator("TJ"))
     assert respell(o, "/B", "/R", fi, W) == [("/R", o)]
+
+
+def test_respell_reencodes_a_subset_with_its_own_glyph_codes():
+    # A PDF editor's bold subset: its codes spell other letters in the regular
+    # face, so each letter is looked up by its Unicode value instead - in the
+    # regular face first, then in the other regular faces of the family.
+    pdf = pikepdf.new()
+    fi = {"/B": _two_byte(pdf, {0x01: "n", 0x02: "o"}, {0x01: 556, 0x02: 500}, BOLD),
+          "/R": _two_byte(pdf, {0x01: "x", 0x07: "n"}, {0x01: 500, 0x07: 500}),
+          "/R2": _two_byte(pdf, {0x09: "o"}, {0x09: 500})}
+    W = {"/R": {"__default__": 1000.0, 0x01: 500.0, 0x07: 500.0},
+         "/R2": {"__default__": 1000.0, 0x09: 500.0}}
+    o = pikepdf.ContentStreamInstruction(
+        [pikepdf.Array([pikepdf.String(b"\x00\x01\x00\x02"), -20])],
+        pikepdf.Operator("TJ"))
+    pieces = respell(o, "/B", "/R", fi, W)
+    assert [(f, [bytes(x) if isinstance(x, pikepdf.String) else int(x)
+                 for x in q.operands[0]]) for f, q in pieces] == \
+        [("/R", [b"\x00\x07"]), ("/R2", [b"\x00\x09", -20])]

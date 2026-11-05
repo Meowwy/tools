@@ -99,17 +99,26 @@ UNBOLD = {"TimesNewRomanPS-BoldMT": "TimesNewRomanPSMT",
           "Times New Roman,BoldItalic": "Times New Roman,Italic"}
 
 
+def family(v):
+    return v["base"].split("+")[-1].lstrip("/"), v["sub"]
+
+
 def bold_map(fi):
     """Bold Times resource -> its unbolded counterpart, matched on subtype so
-    that WinAnsi maps to WinAnsi and Identity-H to Identity-H."""
-    by = {}
-    for n, v in fi.items():
-        by.setdefault((v["base"].split("+")[-1].lstrip("/"), v["sub"]), n)
+    that WinAnsi maps to WinAnsi and Identity-H to Identity-H.
+
+    A page can hold the same face more than once: a test that went through a
+    PDF editor carries the editor's own subsets (/FXF1, /FXF2) next to the
+    producer's (/F5, /F9), each numbering its glyphs differently. Every bold
+    resource is mapped, to the regular one whose codes spell the same letters
+    where there is a choice; respell() re-encodes whatever still differs."""
     out = {}
-    for (base, sub), n in by.items():
-        reg = by.get((UNBOLD.get(base), sub))
-        if reg:
-            out[n] = reg
+    for n, v in fi.items():
+        base, sub = family(v)
+        regs = [r for r, w in fi.items() if family(w) == (UNBOLD.get(base), sub)]
+        if regs:
+            out[n] = max(regs, key=lambda r: sum(
+                fi[r]["tu"].get(c) == ch for c, ch in v["tu"].items()))
     return out
 
 
@@ -138,41 +147,63 @@ def respell(o, f, reg, fi, W):
     """The run `o`, set in bold face `f`, respelled for regular face `reg` as
     a list of (face, instruction).
 
-    Normally that is just `o` itself in `reg`. But a font subset only carries
-    the glyphs its text used, and in the older tests (2018) the regular subset
-    can lack a letter the bold one has - "Účinnost" in an answer, while no
-    plain text on the page starts with "Ú". Set in `reg` that letter simply
-    vanishes. Such letters move to the page's non-embedded regular face
-    (`spare_face`), whose width table is extended to cover them. Returns None
-    when a letter cannot be placed anywhere; the caller then leaves the run
-    alone rather than print a hole."""
+    Normally that is just `o` itself in `reg`, since the producer's bold and
+    regular subsets share glyph codes. Two things break that:
+      - A subset only carries the glyphs its text used, and in the older tests
+        (2018) the regular subset can lack a letter the bold one has -
+        "Účinnost" in an answer, while no plain text on the page starts with
+        "Ú". Set in `reg` that letter simply vanishes.
+      - A PDF editor's bold subset numbers its glyphs its own way, so its codes
+        spell other letters, or nothing, in `reg`.
+    Such a letter is looked up by its Unicode value in the regular faces of
+    the same family, `reg` first, and failing that moves to the page's
+    non-embedded regular face (`spare_face`), whose width table is extended
+    to cover it. Returns None when a letter cannot be placed anywhere; the
+    caller then leaves the run alone rather than print a hole."""
     if not fi[f]["two"] or not fi[reg]["two"]:
         return [(reg, o)]
-    have = W[reg]
     items = (list(o.operands[0]) if str(o.operator) == "TJ"
              else [o.operands[-1]])
     codes = {(b[k] << 8) | b[k + 1] for it in items
              if isinstance(it, pikepdf.String)
              for b in [bytes(it)] for k in range(0, len(b) - 1, 2)}
-    missing = {c for c in codes if c not in have}
-    if not missing:
+    tu = fi[f]["tu"]
+    regs = [reg] + [n for n, v in fi.items()
+                    if n != reg and family(v) == family(fi[reg])]
+    spelled = {}            # character -> (face, code bytes) in a regular face
+    for r in reversed(regs):
+        for c, ch in fi[r]["tu"].items():
+            if c in W[r]:
+                spelled[ch] = (r, c.to_bytes(2, "big"))
+    spell = {}              # bold code -> (face, code bytes)
+    for c in codes:
+        ch = tu.get(c)
+        if c in W[reg] and fi[reg]["tu"].get(c, ch) == ch:
+            spell[c] = (reg, c.to_bytes(2, "big"))
+        elif ch in spelled:
+            spell[c] = spelled[ch]
+    if len(spell) == len(codes) and all(
+            face == reg and int.from_bytes(b, "big") == c
+            for c, (face, b) in spell.items()):
         return [(reg, o)]
-    spare = spare_face(fi, reg)
-    to1 = {}
+
+    missing = codes - spell.keys()
+    spare = spare_face(fi, reg) if missing else None
     for c in missing:
-        ch = fi[f]["tu"].get(c)
-        if spare is None or ch not in TNR_WIDTHS:
+        if spare is None or tu.get(c) not in TNR_WIDTHS:
             return None
-        to1[c] = ch.encode("cp1252")[0]
-    obj = fi[spare]["obj"]
-    fc = int(obj.get("/FirstChar", 0))
-    ws = [float(x) for x in obj.get("/Widths", [])]
-    for c, b1 in to1.items():
-        ws += [0.0] * (b1 - fc + 1 - len(ws))
-        ws[b1 - fc] = TNR_WIDTHS[fi[f]["tu"][c]]
-        W[spare][b1] = ws[b1 - fc]
-    obj.Widths = pikepdf.Array([num(x) for x in ws])
-    obj.LastChar = fc + len(ws) - 1
+        spell[c] = (spare, tu[c].encode("cp1252"))
+    if missing:
+        obj = fi[spare]["obj"]
+        fc = int(obj.get("/FirstChar", 0))
+        ws = [float(x) for x in obj.get("/Widths", [])]
+        for c in missing:
+            b1 = spell[c][1][0]
+            ws += [0.0] * (b1 - fc + 1 - len(ws))
+            ws[b1 - fc] = TNR_WIDTHS[tu[c]]
+            W[spare][b1] = ws[b1 - fc]
+        obj.Widths = pikepdf.Array([num(x) for x in ws])
+        obj.LastChar = fc + len(ws) - 1
 
     pieces, cur, buf, acc = [], reg, [], b""
 
@@ -197,12 +228,11 @@ def respell(o, f, reg, fi, W):
             continue
         b = bytes(it)
         for k in range(0, len(b) - 1, 2):
-            c = (b[k] << 8) | b[k + 1]
-            face = spare if c in to1 else reg
+            face, code = spell[(b[k] << 8) | b[k + 1]]
             if face != cur:
                 flush(cur)
                 cur = face
-            acc += bytes([to1[c]]) if c in to1 else b[k:k + 2]
+            acc += code
     flush(cur)
     return pieces
 
@@ -617,12 +647,14 @@ def process_page(page, fpage, log):
                 take = 0.0 if last else pending
                 end = body[n + 1][0] if not last else len(ops)
                 stop = end
-                # Older producers wrap every fragment in its own BT/ET, so the
-                # Tm re-anchoring the next fragment comes after an ET and a BT.
-                # BT only resets the matrices and the absolute Tm sets them
-                # again, so the scan carries on through them - unless a
-                # relative Td follows a BT, which then counts from the page
-                # origin and cannot be repaired.
+                # Older producers and PDF editors wrap every fragment in its
+                # own BT/ET, so the operator re-anchoring the next fragment
+                # comes after an ET and a BT. BT only resets the matrices to
+                # the identity, so the scan carries on through them, and a Td
+                # straight after a BT is then as absolute as a Tm.
+                # An absolute anchor moves only its own fragment, so every one
+                # on this line up to the next body run has to slide - the
+                # whitespace fragments options() drops sit in between.
                 fresh = False
                 for x in range(i + 1, end):
                     nm = str(ops[x].operator)
@@ -631,11 +663,7 @@ def process_page(page, fpage, log):
                     if nm == "BT":
                         fresh = True
                         continue
-                    if nm in ("TD", "Td") and fresh:
-                        off = pending = 0.0
-                        stop = x
-                        break
-                    if nm in ("TD", "Td"):
+                    if nm in ("TD", "Td") and not fresh:
                         tx, ty = float(ops[x].operands[0]), float(ops[x].operands[1])
                         if abs(ty) > 1e-9:                  # line return
                             retd[x] = retd.get(x, tx) - off
@@ -649,18 +677,24 @@ def process_page(page, fpage, log):
                         pending = 0.0
                         stop = x
                         break
-                    if nm == "Tm":
-                        a, e, fy = (float(ops[x].operands[0]), float(ops[x].operands[4]),
-                                    float(ops[x].operands[5]))
+                    if nm in ("Tm", "TD", "Td"):
+                        if nm == "Tm":
+                            a, e, fy = (float(ops[x].operands[0]), float(ops[x].operands[4]),
+                                        float(ops[x].operands[5]))
+                        else:
+                            a, e, fy = 1.0, float(ops[x].operands[0]), float(ops[x].operands[1])
+                        shifted = retm if nm == "Tm" else retd
+                        fresh = False
+                        pending = 0.0
+                        stop = x
                         # RISE, not an exact match: a superscript ("5 cm²") is
                         # re-anchored a few points up and still on this line.
                         if abs(fy - pos[i][1]) < RISE and not last:
-                            retm[x] = retm.get(x, e) + (off + take) * a
                             off += take
-                        else:
-                            off = 0.0
-                        pending = 0.0
-                        stop = x
+                            take = 0.0
+                            shifted[x] = shifted.get(x, e) + off * a
+                            continue
+                        off = 0.0
                         break
 
                 # The scan above stops at the operator that absorbs `pending`. If

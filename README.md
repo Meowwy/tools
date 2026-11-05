@@ -178,6 +178,14 @@ Script pokrývá i speciální variantu zadání:
     nevloženého obyčejného písma stránky (`respell`), jinak by zmizelo.
   - Horní index („5 cm²“) je menší a výš než řádek, ale stále patří
     k možnosti, takže se odtuční i on.
+- **Testy upravené v PDF editoru (OSP květen 2026).** Editor přidá vlastní
+  podmnožiny písma (`/FXF1`, `/FXF2`) vedle původních (`/F5`, `/F9`), takže
+  na stránce je tučný Times dvakrát. Odtučňuje se každý tučný zdroj, ne jen
+  první se stejným jménem (`bold_map`). Editorova podmnožina čísluje glyfy
+  jinak, proto se její text do obyčejného písma přepisuje podle Unicode
+  (`respell`). Editor také dává každý kousek textu do vlastního `BT … ET`
+  s `Td` hned za `BT`; takový `Td` je absolutní jako `Tm` a oprava mezer
+  posouvá všechna taková ukotvení na řádku až k dalšímu úseku odpovědi.
 
 ### 2. Orámovaná odpověď — `frame=`
 
